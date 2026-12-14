@@ -1,0 +1,192 @@
+# Upstream findings
+
+Found while building Cortensor Starter on OpenMinion 0.1.26 (PyPI), Dec 14 2026. Each one has a
+script in `repros/` that prints the evidence and exits 0 when the problem reproduces. Before
+drafting, we searched openminion/openminion issues and PRs for each one (queries listed at the end).
+
+| # | Finding | Area | Status upstream | Repro |
+|---|---|---|---|---|
+| 1 | The Cortensor provider's v1-to-v2 URL rewrite makes the router's trial and x402 completion routes unreachable | providers (cortensor) | new, to file | `repro_1_trial_route_rewrite.py` |
+| 2 | A key-less default agent stops `APIRuntime` from starting, even for runs on other agents | runtime, setup | new, to file | `repro_2_keyless_default_agent.py` |
+| 3 | An unknown `runtime.process_mode` silently runs as daemon (`in_process` included) | config | new, to file | `repro_5_process_mode_fallback.py` |
+| 4 | `setup --json` is documented as general but only works with `--list-providers` | cli | new, to file (small) | command below |
+| 5 | `output_type` validation failure drops the run's stats and ids | sdk | known: #990, #1123 (fix PR #1001) | `repro_3_output_type_drops_stats.py` |
+| 6 | `forced_tools` is not enforced on Ollama | sdk, providers | known: #724, #909; our numbers below | `starter explain` receipts |
+| 7 | Freshness refusal text is malformed ("answer.. Please", "because Missing", internal domain name) | brain | related to #726, #809, #835 | `repro_4_freshness_message.py` |
+| 8 | A JSON final answer voids the closure verdict on every provider except Portal | providers (bridge), brain | known: #1087, #1050; Ollama numbers and the Portal exception below | `repro_6_json_final_answer.py` |
+
+Cortensor side (for the Cortensor Discord, not the OpenMinion tracker): on Dec 14 at about
+12:40 UTC, one keyless `POST /api/v1/trial/completions` to router1-m1 (session 133, one-word
+prompt, max_tokens 64) ended in nginx `504 Gateway Time-out` after 301.0 s, and the router's
+`/api/v1/about` reported `processed_since_start: 0`.
+
+---
+
+## 1. Ready to file
+
+**Title:** `llm(cortensor): the /api/v1/ to /api/v2/ base URL rewrite makes the router's v1-only trial and x402 completion routes unreachable`
+
+**Environment**
+- OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64)
+- Provider: `cortensor` (direct router), base_url `https://router1-m1.cortensor.app/api/v1/trial/completions`
+- Router: router1-m1.cortensor.app, `GET /api/v1/about` on 2026-12-14 at 12:31 UTC: network `mainnet1`, `trial_enabled: true`, 1 trial request per 900 s, trial completion session 133
+
+**Summary**
+`CortensorProvider._normalize_cortensor_base_url` rewrites any `/api/v1/` path to `/api/v2/`.
+The public router serves trial completions only under v1: its `/api/v1/about` lists
+`/api/v1/trial/completions` and `/api/v1/trial/completions/<session_id>`, and lists v2 trial
+routes only for `validate` and `delegate`. So the provider turns the configured
+`/api/v1/trial/completions` into `/api/v2/trial/completions`, which returns nginx 404. The same
+rewrite applies to `/api/v1/x402/completions`.
+
+**Repro** (no key; one GET and one empty POST, no inference)
+```python
+from openminion.modules.llm.providers.cortensor.adapter import CortensorProvider
+print(CortensorProvider()._resolve_completion_url(
+    "https://router1-m1.cortensor.app/api/v1/trial/completions"))
+# https://router1-m1.cortensor.app/api/v2/trial/completions
+```
+`POST https://router1-m1.cortensor.app/api/v2/trial/completions` returns HTTP 404 (nginx) in about 1 s.
+
+**Expected:** explicit v1-only routes (`/api/v1/trial/...`, `/api/v1/x402/...`) are kept as
+configured, or the provider fails at config time with a message saying the route is unsupported.
+
+**Impact:** the trial route is the only keyless Cortensor inference path (Portal needs a key; a
+router needs your own node and session), so a new builder cannot try the `cortensor` provider at
+all without credentials, and the 404 does not say why.
+
+**Suggestions**
+- Rewrite only the plain completion routes (`/api/v1/completions[...]`), and pass `/api/v1/trial/` and `/api/v1/x402/` through unchanged.
+- Note: we have not seen a completed trial response through any client. Our one direct v1 trial request (session 133 in the body) timed out at the router's proxy (504 after 301 s), so the payload shape the provider sends would also need a check against the trial route.
+
+---
+
+## 2. Ready to file
+
+**Title:** `runtime: a key-less default agent stops APIRuntime from starting, even for runs that name another agent`
+
+**Environment**
+- OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64)
+- Fresh `OPENMINION_HOME`, `config init --provider echo`, then `setup --no-chat --agent portal --provider cortensor-portal --model oss-20b`
+
+**Summary**
+`openminion setup --agent portal --provider cortensor-portal` makes `portal` the default
+agent. In a shell without `CORTENSOR_API_KEY`, `APIRuntime.from_config_path(...)` then fails
+for every run, including `Agent(runtime=rt, agent_id="offline")` on the echo provider:
+`ProviderError: OpenAI provider selected but API key is missing. Set providers.openai.api_key or export CORTENSOR_API_KEY.`
+
+**Repro:** `repros/repro_2_keyless_default_agent.py` (throwaway home, no network). Setup itself
+needs the key in the environment to run without prompts, but stores only `api_key_env`.
+
+**Expected:** building a provider only for the agent a run uses (or lazily), or at least a
+setup/doctor warning that the new default agent cannot start without `CORTENSOR_API_KEY`, and an
+error that names the agent and the `default_agent` setting rather than "OpenAI provider".
+
+**Impact:** adding a Portal agent next to a working local agent breaks the local agent too,
+until the key is exported in every shell. The message points at OpenAI, not at the Portal agent.
+
+**Suggestions**
+- Construct providers per run target, not for `default_agent` at startup.
+- Related, closed: #650 (invalid default agent selection hidden by constructing Echo).
+
+---
+
+## 3. Ready to file
+
+**Title:** `config: an unknown runtime.process_mode silently runs as daemon (in_process included)`
+
+**Environment:** OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64)
+
+**Summary**
+`base/config/parse.py::_normalize_process_mode` accepts `single-process`, `single_process`,
+`inproc` and `in-process`, and maps every other value to `daemon`, with no warning. So
+`in_process` (while `single_process` works), `inprocess`, `single`, `local` and typos all run
+through the daemon route.
+
+**Repro**
+```python
+from openminion.base.config.parse import _normalize_process_mode
+for v in ["single_process", "in-process", "in_process", "inprocess", "sigle-process"]:
+    print(v, "->", _normalize_process_mode(v))
+# single_process -> single-process, in-process -> single-process,
+# in_process -> daemon, inprocess -> daemon, sigle-process -> daemon
+```
+
+**Expected:** unknown values are rejected (or warned about) with the accepted list, and
+`in_process` is accepted like `single_process`.
+
+**Impact:** someone who sets process_mode to avoid the daemon (for example after hitting #603's
+session-ownership error) can still be on the daemon route without knowing it. The same silent
+fallback exists in other normalizers (`_normalize_channel_authenticity_mode`,
+`_normalize_self_improvement_mode`), but process_mode has the costliest default.
+
+**Suggestions**
+- Warn on unknown enum values during config parse, or validate them in `openminion doctor`.
+
+---
+
+## 4. Ready to file (small)
+
+**Title:** `cli: setup --json is documented as a general flag but only works with --list-providers`
+
+**Summary:** `openminion setup --help` lists `--json  Print machine-readable output`. Using it
+in a normal setup (`openminion setup --no-chat --agent local --provider ollama --model llama3.1:8b --json`)
+exits with `--json requires --list-providers`.
+
+**Expected:** either JSON output for every setup run (useful for scripts that need the written
+config path and agent id), or help text that says `--json` applies to `--list-providers` only.
+
+---
+
+## 5. Known: #990, #1123 (fix PR #1001)
+
+`AgentOutputValidationError` carries `raw_text` and `validation_error` only; the failed run's
+`stats`, `metadata` and `run_id` are lost. `repro_3_output_type_drops_stats.py` shows the same
+echo run with and without `output_type`. The starter parses `result.text` itself so every run
+still gets a receipt.
+
+## 6. Known: #724, #909 (numbers to add as a comment on #724)
+
+Local Ollama `llama3.1:8b`, OpenMinion 0.1.26, Dec 14:
+- `forced_tools=["search_known_issues"]` with instructions asking for JSON: 3 model calls (entry, freshness_classify, reflect), **0 tool calls**, 18.5 s, an ungrounded JSON answer.
+- Same tool forced, shorter instructions: 15 model calls (act 8, entry 3, judge 2, freshness 1, reflect 1), 2 tool calls, 29,472 input tokens, 86.3 s.
+- `forced_tools=["read_issue"]` on two errors: 1 tool call each (8 model calls, about 80 s), both final answers in prose although the instructions asked for JSON.
+
+## 7. Related to #726, #809, #835 (comment, not a new issue)
+
+When the verifier blocks an answer, the user sees
+`I couldn't provide a grounded current general answer because Missing live-data evidence for a freshness-sensitive answer.. Please retry with live data available so I can answer with sources and an exact date.`
+The reason keeps its capital and final period inside the template sentence (`because Missing ...answer.. Please`), and the internal domain value `general` is shown to the user.
+
+## 8. Known: #1087, #1050 (comment to add on #1087)
+
+We hit this on Ollama, not only OpenRouter. Our agent was told to answer with one JSON object.
+On Dec 14, local `llama3.1:8b`, OpenMinion 0.1.26: the agent read the right issue, then the
+turn ended after 8 model calls and 83.7 s with
+`[act] closure judgment unavailable; turn marked unverified and stopped.` as `result.text`
+(the typed-state half of that is #1021).
+
+Cause, as far as we can see: the closure judge returns its verdict through `submit_output`,
+and `LLMCTLBridgeProvider` passes every tool call's arguments through
+`_decode_bridge_json_like`, so a `final_answer` string that starts with `{` arrives as a dict
+and `_normalize_closure_judgment` raises `judge.final_answer must be string|null`. The bridge
+skips the decoding only when `is_cortensor_portal` (`_preserve_provider_tool_arguments`), so
+Portal agents are safe and Ollama, OpenRouter and the others are not.
+`repros/repro_6_json_final_answer.py` shows it without a model:
+```
+final_answer sent as:    str
+final_answer after bridge: dict
+closure gate: judge.final_answer must be string|null
+```
+Workaround we ship: ask for labeled lines instead of JSON, and parse them in code.
+
+---
+
+### Duplicate searches run (Dec 14, GitHub search, issues and PRs)
+`trial completions`, `api/v1 api/v2 cortensor`, `_normalize_cortensor_base_url`, `x402`,
+`"API key is missing"`, `default agent api key missing`, `default agent provider startup`,
+`process_mode`, `single-process daemon config`, `"--list-providers"`, `setup --json`,
+`output_type validation`, `AgentOutputValidationError`, `forced_tools`,
+`"Missing live-data evidence"`, `"grounded current"`, `llama3.1 ollama pulled`,
+`"closure judgment unavailable"`, `approval invalid arguments`, `approval before validation`,
+`confirmation missing required arguments`.
