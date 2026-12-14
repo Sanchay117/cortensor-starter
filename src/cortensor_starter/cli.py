@@ -145,6 +145,13 @@ def cmd_doctor(args: argparse.Namespace, paths: StarterPaths) -> int:
 # ---------------------------------------------------------------- explain
 
 
+def _conflict_note(outcome: Any) -> None:
+    """For a prose answer: a flag in it that an issue the agent read reports failing."""
+    if outcome.workaround_conflict:
+        _say(f"Careful: this answer mentions `{outcome.conflict_flag}`, and #{outcome.conflict_issue} reports it failing:")
+        _say(outcome.workaround_conflict, indent=2)
+
+
 def _cli_approver(assume_yes: bool):
     from .tools import report_body_text
 
@@ -244,6 +251,7 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
                 _say(f'Evidence: the issue repeats "{outcome.evidence}" from your error.')
             if outcome.recovered:
                 _say(f"The agent said: {outcome.reply.strip()[:600]}")
+                _conflict_note(outcome)
             else:
                 if verdict.summary:
                     _say(f"What is going wrong: {verdict.summary}")
@@ -278,6 +286,7 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
     elif outcome.reply:
         _say("Agent's answer (free text, not the agreed format):")
         _say(outcome.reply[:1500], indent=2)
+        _conflict_note(outcome)
     else:
         _say(f"The model run did not finish ({outcome.receipt.outcome}); the closest issues above still stand.")
     if args.raw and outcome.reply:

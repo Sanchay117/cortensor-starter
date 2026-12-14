@@ -18,7 +18,7 @@ from cortensor_starter import receipts, workflows
 from cortensor_starter.issues import IssueDetail, IssueHit, error_lines
 from cortensor_starter.paths import StarterPaths
 from cortensor_starter.profiles import describe_profiles, write_config
-from cortensor_starter.prompts import Verdict
+from cortensor_starter.prompts import FORMAT_NUDGE, Verdict
 from cortensor_starter.tools import ToolLog
 from cortensor_starter.workflows import (
     TurnResult,
@@ -499,10 +499,44 @@ def test_a_free_text_answer_counts_only_when_evidence_confirms_it(monkeypatch, o
     assert outcome.match == "strong" and not outcome.drafted
     assert receipts.load(offline_project.receipts)[0]["structured_output"] == "recovered"
 
-    # Prose naming an issue that does not repeat the error stays free text.
+    # Prose naming an issue that does not repeat the error stays free text, after one nudge.
     unrelated = "This looks like #717, the provider retry issue."
-    outcome, _, _ = run_scripted(monkeypatch, offline_project, [read_then_answer(717, unrelated)], KEYLESS_ERROR)
+    script = [read_then_answer(717, unrelated), answer_only(unrelated)]
+    outcome, runtime, _ = run_scripted(monkeypatch, offline_project, script, KEYLESS_ERROR)
     assert not outcome.recovered and outcome.verdict is None and outcome.reply == unrelated
+    assert runtime.messages[1] == FORMAT_NUDGE
+
+
+# What llama3.1:8b answered in the fresh-clone demo on Dec 14: no issue number, both flags.
+MIXED_PROSE = (
+    "The issue is resolved by creating a new session with `--session <new-id>` or using "
+    "`openminion run --json 'hi' --reset-session` to reset the session."
+)
+
+
+def test_prose_after_reading_gets_one_nudge_for_the_six_lines(monkeypatch, offline_project: StarterPaths):
+    script = [read_then_answer(603, MIXED_PROSE), answer_only(KNOWN_603)]
+    outcome, runtime, lines = run_scripted(monkeypatch, offline_project, script, SESSION_ERROR)
+    assert runtime.messages[1] == FORMAT_NUDGE
+    assert runtime.agents[0]["session_id"] == runtime.agents[1]["session_id"]  # same session
+    assert outcome.verdict is not None and outcome.match == "strong"
+    rows = receipts.load(offline_project.receipts)
+    assert [(row["step"], row["attempt"], len(row["tools_used"]), row["match"]) for row in rows] == [
+        ("check", 1, 1, ""),  # prose: no verdict to match
+        ("check", 2, 0, "strong"),  # no new read: the evidence comes from the turn before
+    ]
+    assert rows[1]["grounded"]
+    assert "the agent answered in free text; asking it once for the six labeled lines" in lines
+
+
+def test_prose_that_stays_prose_is_checked_against_what_was_read(monkeypatch, offline_project: StarterPaths):
+    with_table = dataclasses.replace(ISSUE_603, body=ISSUE_603.body + "\n\n" + RESULTS_603)
+    monkeypatch.setattr(FakeIssues, "details", {603: with_table, 717: ISSUE_717})
+    script = [read_then_answer(603, MIXED_PROSE), answer_only(MIXED_PROSE)]
+    outcome, _, _ = run_scripted(monkeypatch, offline_project, script, SESSION_ERROR)
+    assert outcome.verdict is None
+    assert (outcome.conflict_flag, outcome.conflict_issue) == ("--reset-session", 603)
+    assert "rc=1" in outcome.workaround_conflict
 
 
 def test_a_runtime_stop_is_not_shown_as_an_answer(monkeypatch, offline_project: StarterPaths):

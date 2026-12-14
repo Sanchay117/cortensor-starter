@@ -61,6 +61,12 @@ DRAFT_NUDGE = (
     "with a title and the report you just wrote as the body. Do not answer in text."
 )
 
+# Sent once, in the same session, when the agent read issues but answered in prose.
+FORMAT_NUDGE = (
+    "Your answer was not in the six-line format, so it cannot be checked. Use the issues you "
+    "already read; do not read them again.\n\n" + ANSWER_FORMAT
+)
+
 
 def build_check_message(
     error_text: str,

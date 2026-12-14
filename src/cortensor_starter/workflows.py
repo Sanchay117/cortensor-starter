@@ -36,6 +36,7 @@ from .prompts import (
     CHECK_INSTRUCTIONS,
     DRAFT_INSTRUCTIONS,
     DRAFT_NUDGE,
+    FORMAT_NUDGE,
     Verdict,
     build_check_message,
     build_draft_message,
@@ -67,6 +68,9 @@ class TurnResult:
     quote: str = ""  # a phrase from the error that the named issue repeats
     recovered: bool = False  # the verdict was rebuilt from a free-text answer plus evidence
     workaround_conflict: str = ""  # the issue's own statement that the workaround fails
+    conflict_flag: str = ""  # the flag that statement is about
+    conflict_issue: int = 0  # the issue that reports it failing
+    log: ToolLog | None = None  # what the tools saw, to seed a follow-up turn
 
 
 def recover_verdict(reply: str, error_text: str, issue_texts: dict[int, str]) -> tuple[Verdict, str] | None:
@@ -96,6 +100,8 @@ class ExplainOutcome:
     evidence: str = ""  # a phrase from the error that the named issue repeats
     recovered: bool = False  # the verdict came from a free-text answer confirmed by evidence
     workaround_conflict: str = ""  # the issue's own statement that the suggested workaround fails
+    conflict_flag: str = ""  # the flag that statement is about
+    conflict_issue: int = 0  # the issue that reports it failing
     reply: str = ""
     draft_reply: str = ""  # the draft turns' own replies, for --raw
     drafted: bool = False  # a draft turn ran
@@ -224,21 +230,26 @@ def _statements(text: str) -> list[str]:
     return units
 
 
-def contradicting_statement(workaround: str, issue_text: str) -> str:
-    """The issue's own statement that the workaround's flag fails, or "".
+def contradicted_flag(text: str, issue_text: str) -> tuple[str, str]:
+    """A flag in the text that the issue reports failing, with the issue's statement.
 
     A flag counts as contradicted when a row or clause of the issue that names it reports a
     failure and none that names it reports success. llama3.1:8b twice offered #603's
     `--reset-session` as the workaround, and #603's results table shows it failing.
     """
     statements = _statements(issue_text)
-    for flag in dict.fromkeys(_FLAG.findall(workaround)):
+    for flag in dict.fromkeys(_FLAG.findall(text)):
         pattern = re.compile(rf"(?<![\w-]){re.escape(flag)}(?![\w-])")
         named = [statement for statement in statements if pattern.search(statement)]
         failing = [statement for statement in named if _FAILS.search(statement)]
         if failing and not any(_WORKS.search(statement) for statement in named):
-            return failing[0][:240]
-    return ""
+            return flag, failing[0][:240]
+    return "", ""
+
+
+def contradicting_statement(workaround: str, issue_text: str) -> str:
+    """The issue's own statement that the workaround's flag fails, or ""."""
+    return contradicted_flag(workaround, issue_text)[1]
 
 
 def match_strength(verdict: Verdict | None, quote: str) -> str:
@@ -374,12 +385,17 @@ class _Turns:
         message: str,
         tool_names: list[str],
         session_id: str,
+        seed: ToolLog | None = None,
     ) -> TurnResult:
         receipt = Receipt(
             command="explain", step=step, attempt=attempt, profile=self.profile, model=self.model, outcome="error"
         )
         turn = TurnResult(receipt=receipt)
         log = ToolLog()
+        if seed is not None:  # a follow-up turn in the same session knows what was already read
+            log.calls.extend(seed.calls)
+            log.issue_texts.update(seed.issue_texts)
+        seeded = len(log.calls)
         started = time.monotonic()
         failed_phase = [False]
 
@@ -451,17 +467,27 @@ class _Turns:
                         receipt.structured_output = "recovered"
                     elif verdict is not None and verdict.issue in log.issue_texts:
                         # The code's own evidence; match_strength turns it into strong or possible.
-                        issue_text = log.issue_texts[verdict.issue]
-                        turn.quote = quoted_phrase(self.error_text, issue_text)
-                        if verdict.workaround:
-                            turn.workaround_conflict = contradicting_statement(verdict.workaround, issue_text)
+                        turn.quote = quoted_phrase(self.error_text, log.issue_texts[verdict.issue])
+                    # A workaround the issue itself reports failing: the parsed workaround
+                    # against the named issue, or a prose answer against every issue read.
+                    if verdict is not None:
+                        checks = [(verdict.workaround, verdict.issue)] if verdict.workaround else []
+                    else:
+                        checks = [(reply, number) for number in log.issue_texts]
+                    for text, number in checks:
+                        flag, statement = contradicted_flag(text, log.issue_texts.get(number or 0, ""))
+                        if statement:
+                            turn.conflict_flag, turn.workaround_conflict, turn.conflict_issue = flag, statement, number
+                            break
 
         receipt.wall_seconds = round(time.monotonic() - started, 1)
-        receipt.tools_used = log.calls
+        own_calls = log.calls[seeded:]
+        receipt.tools_used = own_calls
         # Count from the tools themselves: on 2026-12-14 OpenMinion's stats said 1 tool call
         # for a turn that ran read_issue twice, after the closure judge continued the turn.
         receipt.runtime_tool_calls = receipt.tool_calls
-        receipt.tool_calls = max(receipt.tool_calls, len(log.calls))
+        receipt.tool_calls = max(receipt.tool_calls, len(own_calls))
+        turn.log = log
         turn.read_any = any(call.get("tool") == "read_issue" and call.get("found") for call in log.calls)
         turn.drafts = list(log.saved_drafts)
         if step == "check":
@@ -498,6 +524,16 @@ class _Turns:
         receipt.grounded = bool(turn.drafts)
         receipts_mod.append(self.paths.receipts, receipt)
         return turn
+
+
+def _use_check(outcome: ExplainOutcome, check: TurnResult) -> None:
+    """Make a check turn the answer the developer sees."""
+    outcome.receipt = check.receipt
+    outcome.reply, outcome.verdict, outcome.warnings = check.reply, check.verdict, check.warnings
+    outcome.evidence, outcome.recovered = check.quote, check.recovered
+    outcome.workaround_conflict, outcome.conflict_flag = check.workaround_conflict, check.conflict_flag
+    outcome.conflict_issue = check.conflict_issue
+    outcome.match = match_strength(check.verdict, check.quote)
 
 
 def explain_error(
@@ -589,15 +625,29 @@ def explain_error(
                     session_id=session,
                 )
                 outcome.receipts.append(check.receipt)
-                outcome.receipt = check.receipt
-                outcome.reply, outcome.verdict, outcome.warnings = check.reply, check.verdict, check.warnings
-                outcome.evidence, outcome.recovered = check.quote, check.recovered
-                outcome.workaround_conflict = check.workaround_conflict
-                outcome.match = match_strength(check.verdict, check.quote)
+                _use_check(outcome, check)
                 why = retry_reason(check, outcome.candidates)
                 if not why or attempt > retries:
                     break
                 progress(f"{why}; retrying in a fresh session")
+
+            # A small model sometimes closes in prose after reading. One nudge in the same
+            # session, where what it read is still in context, asks for the six lines.
+            if outcome.verdict is None and check.read_any and check.receipt.outcome == "ok" and not check.declined:
+                progress("the agent answered in free text; asking it once for the six labeled lines")
+                again = turns.run(
+                    runtime,
+                    step="check",
+                    attempt=attempt + 1,
+                    instructions=CHECK_INSTRUCTIONS,
+                    message=FORMAT_NUDGE,
+                    tool_names=check_tools,
+                    session_id=session,
+                    seed=check.log,
+                )
+                outcome.receipts.append(again.receipt)
+                if again.verdict is not None:
+                    _use_check(outcome, again)
 
             # Step 3, draft turn, when nothing matched or the match is not confirmed:
             # same session, one write tool.
