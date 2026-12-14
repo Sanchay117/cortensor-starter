@@ -44,8 +44,8 @@ Building a starter for Cortensor builders on OpenMinion 0.1.26, Dec 14 2026.
    session); a match is "strong" only when the issue repeats a phrase of the error, whatever
    confidence the model claims; and when the issue reports a suggested flag failing and never
    working, the answer quotes that row and the issue's own working row. After the window fix,
-   `llama3.1:8b` still offered `--reset-session` once in four runs; the CLI then printed #603's
-   rc=1 row and its `--session <new-id>` rc=0 row. #603 repeats the whole error; #717 repeats
+   `llama3.1:8b` still mentioned `--reset-session` in two of four runs (once in prose); the
+   CLI now prints #603's rc=1 row for it and #603's `--session <new-id>` rc=0 row. #603 repeats the whole error; #717 repeats
    nothing, so it shows as a lead and the agent drafts a report.
 
 7. **Don't ask for JSON on 0.1.26, and don't rely on `output_type`.** Our first design asked
