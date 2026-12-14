@@ -13,7 +13,9 @@ drafting, we searched openminion/openminion issues and PRs for each one (queries
 | 5 | `output_type` validation failure drops the run's stats and ids | sdk | known: #990, #1123 (fix PR #1001) | `repro_3_output_type_drops_stats.py` |
 | 6 | `forced_tools` is not enforced on Ollama | sdk, providers | known: #724, #909; our numbers below | `starter explain` receipts |
 | 7 | Freshness refusal text is malformed ("answer.. Please", "because Missing", internal domain name) | brain | related to #726, #809, #835 | `repro_4_freshness_message.py` |
-| 8 | A JSON final answer voids the closure verdict on every provider except Portal | providers (bridge), brain | known: #1087, #1050; Ollama numbers and the Portal exception below | `repro_6_json_final_answer.py` |
+| 8 | A JSON final answer voids the closure verdict on every provider except Portal; the same decoding reaches ordinary `str` tool arguments | providers (bridge), brain | known: #1087, #1050; Ollama numbers and the Portal exception below | `repro_6_json_final_answer.py`, `repro_9_tool_string_arg_decoded.py` |
+| 9 | Ollama gets no `num_ctx`, and the server's 4,096-token default cuts the start of OpenMinion's act calls | providers (ollama) | known: #725 (fix PR #737 open); our server-side measurement below | `repro_7_ollama_no_num_ctx.py` |
+| 10 | Each string in a tool result reaches the model cut at 1,200 characters | brain (tool messages) | known: #790 (awaiting release); our consequence below | `repro_8_tool_result_cut.py` |
 
 Cortensor side (for the Cortensor Discord, not the OpenMinion tracker): on Dec 14 at about
 12:40 UTC, one keyless `POST /api/v1/trial/completions` to router1-m1 (session 133, one-word
@@ -180,6 +182,48 @@ closure gate: judge.final_answer must be string|null
 ```
 Workaround we ship: ask for labeled lines instead of JSON, and parse them in code.
 
+The same decoding reaches ordinary tools. A model that writes a `str` argument as JSON text
+(our `save_report_draft` body, as `{"Summary": ..., "Actual": ...}`) gets a dict from
+`_decode_bridge_json_like`, and the tool's own argument model rejects it.
+`repros/repro_9_tool_string_arg_decoded.py` shows both steps. In one real run on Dec 14 the
+saved draft's body was a printed Python dict (`{'Summary': ...}`); we did not find which
+layer turned the rejected dict back into a string. Workaround we ship: the draft tool turns
+a dict, or its printed form, into markdown sections.
+
+## 9. Known: #725, fix PR #737 (comment to add on #725: server-side evidence)
+
+The #725 thread has outbound-payload evidence (no `options.num_ctx`) and notes it is not
+proof of server-side truncation. We measured that side. Setup: OpenMinion 0.1.26, Ollama
+0.22.1 on macOS (24 GB), `llama3.1:8b`, the starter's two-tool agent, and a logging proxy
+between OpenMinion and Ollama. True prompt sizes come from replaying each logged request
+with `num_ctx` 32768 behind a unique first message, so no prompt cache shortens the count.
+
+| Run | Act calls, true size | Ollama evaluated |
+|---|---|---|
+| default window (4,096) | 4,366 / 4,401 / 4,468 tokens | 3,685 / 3,720 / 3,788 |
+| same weights, `num_ctx` 8192 (Modelfile variant) | 4,371 to 4,489 tokens (4 calls, 2 runs) | the same, whole |
+
+Every non-act call was under 4,096 (398 to 3,274 tokens). About 3k tokens of each act
+call is the 12,301-character system prompt. Each evaluated count is about 680 tokens
+short, which matches the two earliest non-system messages: the user's request (819
+characters) and the CURRENT TASK block (1,882 characters). So, as far as we can tell, the
+act step lost both, and saw the request only where the last message ("Continue the active
+task...") repeats it. `repro_7_ollama_no_num_ctx.py`
+also shows that `provider_config_overrides: {"num_ctx": 8192}` is rejected on 0.1.26
+(`ConfigError: Unsupported provider_config_overrides`), so until #737 lands the only fixes
+are on the Ollama side: a Modelfile variant (`FROM <model>`, `PARAMETER num_ctx 8192`),
+which `starter init` creates, or `OLLAMA_CONTEXT_LENGTH` for the whole server.
+
+## 10. Known: #790, awaiting release (consequence, comment optional)
+
+`_compact_tool_message_value` cuts each string field of a tool result at 1,200 characters
+(16 items per list or mapping, depth 8). Our `read_issue` tool returned an 1,800-character
+issue body. #603's results table starts after the cut, so the model never saw it and twice
+offered `--reset-session`, the row that table shows failing with rc=1. Workaround we ship:
+`read_issue` returns short fields (the opening, the quoted error lines, and the lines on what
+works or fails), each under the limit, and the CLI flags a workaround that the issue's own
+lines show failing.
+
 ---
 
 ### Duplicate searches run (Dec 14, GitHub search, issues and PRs)
@@ -189,4 +233,7 @@ Workaround we ship: ask for labeled lines instead of JSON, and parse them in cod
 `output_type validation`, `AgentOutputValidationError`, `forced_tools`,
 `"Missing live-data evidence"`, `"grounded current"`, `llama3.1 ollama pulled`,
 `"closure judgment unavailable"`, `approval invalid arguments`, `approval before validation`,
-`confirmation missing required arguments`.
+`confirmation missing required arguments`, `num_ctx`, `context window ollama`,
+`OLLAMA_CONTEXT_LENGTH`, `context_length ollama`, `ollama truncated prompt`,
+`TOOL_MESSAGE_STRING_LIMIT`, `tool result truncated`, `truncation tool message`,
+`_decode_bridge_json_like`.
