@@ -7,6 +7,7 @@ The echo test runs the real OpenMinion runtime on its echo provider.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from cortensor_starter.workflows import (
     TurnResult,
     check_numbers,
     check_verdict,
+    contradicting_statement,
     covers_error,
     describe_event,
     explain_error,
@@ -331,11 +333,39 @@ def run_scripted(monkeypatch, paths: StarterPaths, script, error: str, approve=l
     return outcome, runtime, lines
 
 
+RESULTS_603 = (
+    "| `run --session cli-run --reset-session` | rc=1, same `ValueError` (reset does not bypass the ownership check) |\n"
+    "| `run --session <new-id>` | rc=0, creates `<new-id>` as `cli-user` |\n"
+    "`--reset-session` cannot recover it; only a different session id works."
+)
+
+
+def test_a_workaround_the_issue_shows_failing_is_caught():
+    # What llama3.1:8b answered for #603 on 2026-12-14.
+    wrong = "Use `openminion run --session cli-run --reset-session`"
+    assert "rc=1" in contradicting_statement(wrong, RESULTS_603)
+    # The workaround the table shows working is not flagged, and neither is one with no flag.
+    assert contradicting_statement("Use `openminion run --session my-new-id`", RESULTS_603) == ""
+    assert contradicting_statement("start a new session id", RESULTS_603) == ""
+    # A flag the issue reports both failing and working is left to the reader.
+    mixed = "`--reset-session` fails on 0.1.25.\n`--reset-session` works on 0.1.26."
+    assert contradicting_statement("use --reset-session", mixed) == ""
+
+
+def test_a_contradicted_workaround_is_reported_with_the_issues_own_line(monkeypatch, offline_project: StarterPaths):
+    with_table = dataclasses.replace(ISSUE_603, body=ISSUE_603.body + "\n\n" + RESULTS_603)
+    monkeypatch.setattr(FakeIssues, "details", {603: with_table, 717: ISSUE_717})
+    answer = KNOWN_603.replace("start a new session id.", "Run `openminion run --session cli-run --reset-session`.")
+    outcome, _, _ = run_scripted(monkeypatch, offline_project, [read_then_answer(603, answer)], SESSION_ERROR)
+    assert outcome.match == "strong"
+    assert "rc=1" in outcome.workaround_conflict
+
+
 def test_known_error_is_one_check_turn(monkeypatch, offline_project: StarterPaths):
     outcome, runtime, lines = run_scripted(monkeypatch, offline_project, [read_then_answer(603, KNOWN_603)], SESSION_ERROR)
     assert outcome.verdict is not None and outcome.verdict.known and outcome.verdict.issue == 603
     assert outcome.match == "strong" and covers_error(SESSION_ERROR, outcome.evidence)
-    assert outcome.warnings == [] and not outcome.drafted
+    assert outcome.warnings == [] and not outcome.drafted and outcome.workaround_conflict == ""
     assert [agent["tools"] for agent in runtime.agents] == [["read_issue"]]
     rows = receipts.load(offline_project.receipts)
     assert [(row["step"], row["attempt"], row["grounded"], row["match"]) for row in rows] == [

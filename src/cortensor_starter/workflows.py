@@ -66,6 +66,7 @@ class TurnResult:
     read_any: bool = False
     quote: str = ""  # a phrase from the error that the named issue repeats
     recovered: bool = False  # the verdict was rebuilt from a free-text answer plus evidence
+    workaround_conflict: str = ""  # the issue's own statement that the workaround fails
 
 
 def recover_verdict(reply: str, error_text: str, issue_texts: dict[int, str]) -> tuple[Verdict, str] | None:
@@ -94,6 +95,7 @@ class ExplainOutcome:
     match: str = ""  # strong, possible, none ("" without a verdict)
     evidence: str = ""  # a phrase from the error that the named issue repeats
     recovered: bool = False  # the verdict came from a free-text answer confirmed by evidence
+    workaround_conflict: str = ""  # the issue's own statement that the suggested workaround fails
     reply: str = ""
     draft_reply: str = ""  # the draft turns' own replies, for --raw
     drafted: bool = False  # a draft turn ran
@@ -197,6 +199,46 @@ def quoted_phrase(error_text: str, issue_text: str, min_words: int = 3) -> str:
 def covers_error(error_text: str, phrase: str) -> bool:
     """True when the phrase is the whole error, word for word."""
     return bool(phrase) and _WORD.findall(phrase.lower()) == _WORD.findall(error_text.lower())
+
+
+_FLAG = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*[a-z0-9]")
+_FAILS = re.compile(
+    r"\b(rc|exit(?: code)?)\s*[=:]?\s*[1-9]\d*\b"
+    r"|\b(fails?|failed|cannot|can't|does not|doesn't|not recover|same (error|exception|valueerror|traceback))\b",
+    re.IGNORECASE,
+)
+_WORKS = re.compile(r"\b(rc|exit(?: code)?)\s*[=:]?\s*0\b|\b(works?|worked|succeeds?|recovers)\b", re.IGNORECASE)
+
+
+def _statements(text: str) -> list[str]:
+    """Table rows whole and prose split into clauses, so a result stays with its subject."""
+    units: list[str] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("|"):
+            units.append(line)
+        else:
+            units.extend(part.strip() for part in re.split(r";|(?<=[.!?])\s+", line) if part.strip())
+    return units
+
+
+def contradicting_statement(workaround: str, issue_text: str) -> str:
+    """The issue's own statement that the workaround's flag fails, or "".
+
+    A flag counts as contradicted when a row or clause of the issue that names it reports a
+    failure and none that names it reports success. llama3.1:8b twice offered #603's
+    `--reset-session` as the workaround, and #603's results table shows it failing.
+    """
+    statements = _statements(issue_text)
+    for flag in dict.fromkeys(_FLAG.findall(workaround)):
+        pattern = re.compile(rf"(?<![\w-]){re.escape(flag)}(?![\w-])")
+        named = [statement for statement in statements if pattern.search(statement)]
+        failing = [statement for statement in named if _FAILS.search(statement)]
+        if failing and not any(_WORKS.search(statement) for statement in named):
+            return failing[0][:240]
+    return ""
 
 
 def match_strength(verdict: Verdict | None, quote: str) -> str:
@@ -409,7 +451,10 @@ class _Turns:
                         receipt.structured_output = "recovered"
                     elif verdict is not None and verdict.issue in log.issue_texts:
                         # The code's own evidence; match_strength turns it into strong or possible.
-                        turn.quote = quoted_phrase(self.error_text, log.issue_texts[verdict.issue])
+                        issue_text = log.issue_texts[verdict.issue]
+                        turn.quote = quoted_phrase(self.error_text, issue_text)
+                        if verdict.workaround:
+                            turn.workaround_conflict = contradicting_statement(verdict.workaround, issue_text)
 
         receipt.wall_seconds = round(time.monotonic() - started, 1)
         receipt.tools_used = log.calls
@@ -543,6 +588,7 @@ def explain_error(
                 outcome.receipt = check.receipt
                 outcome.reply, outcome.verdict, outcome.warnings = check.reply, check.verdict, check.warnings
                 outcome.evidence, outcome.recovered = check.quote, check.recovered
+                outcome.workaround_conflict = check.workaround_conflict
                 outcome.match = match_strength(check.verdict, check.quote)
                 why = retry_reason(check, outcome.candidates)
                 if not why or attempt > retries:

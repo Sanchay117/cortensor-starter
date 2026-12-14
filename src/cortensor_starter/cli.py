@@ -247,7 +247,12 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
             else:
                 if verdict.summary:
                     _say(f"What is going wrong: {verdict.summary}")
-                _say(f"Workaround: {verdict.workaround or 'the issue gives none yet; follow it for updates.'}")
+                if outcome.workaround_conflict:
+                    _say(f'Workaround: none confirmed. The agent suggested "{verdict.workaround}",')
+                    _say(f"but #{verdict.issue} itself reports that failing:")
+                    _say(outcome.workaround_conflict, indent=2)
+                else:
+                    _say(f"Workaround: {verdict.workaround or 'the issue gives none yet; follow it for updates.'}")
                 if verdict.next_step:
                     _say(f"Next step: {verdict.next_step}")
         elif verdict.known and verdict.issue:
