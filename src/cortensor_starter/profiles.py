@@ -90,6 +90,18 @@ def _agent_entry(name: str, provider: str, connections: dict[str, Any] | None = 
     }
     if connections:
         entry["model_connections"] = connections
+        # OpenMinion 0.1.26 applies a model connection's overrides only when a run names
+        # that connection. A plain run of the agent uses the agent's own
+        # provider_config_overrides, so the default route's settings go there too, as
+        # `openminion setup` does. Without this the router profile's URL and session id
+        # were silently ignored and runs fell back to session 1 (#1133).
+        default = next((conn for conn in connections.values() if conn.get("default")), None)
+        if default is not None:
+            overrides = dict(default.get("provider_config_overrides") or {})
+            models = default.get("models") or []
+            if models:
+                overrides["model"] = str(models[0])
+            entry["provider_config_overrides"] = overrides
     return entry
 
 

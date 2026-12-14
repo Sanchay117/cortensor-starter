@@ -54,6 +54,29 @@ def test_router_session_is_written_only_when_it_is_a_real_id():
     assert "session_id" not in agents["router"]["model_connections"]["cortensor-router"]["provider_config_overrides"]
 
 
+def test_openminion_resolves_each_profile_to_its_own_route(project: StarterPaths):
+    # Resolved by OpenMinion's own code, so this checks what a run really uses. Before the
+    # fix, a plain run ignored these settings: the router ran on session 1 (#1133) and the
+    # local profile ignored OLLAMA_HOST.
+    from openminion.base.config.io import load_config
+    from openminion.base.config.runtime.profile import build_runtime_config
+
+    env = {
+        "CORTENSOR_API_KEY": "k",
+        "CORTENSOR_ROUTER_URL": "http://127.0.0.1:5010",
+        "CORTENSOR_SESSION_ID": "42",
+        "OLLAMA_HOST": "127.0.0.1:11500",
+    }
+    path = write_config(project, describe_profiles(env, local_model="llama3.1:8b"), env, force=False)
+    config = load_config(str(path))
+    router = build_runtime_config(config, agent_id="router").providers.cortensor
+    assert router.base_url == "http://127.0.0.1:5010" and router.session_id == 42
+    local = build_runtime_config(config, agent_id="local").providers.ollama
+    assert local.base_url == "http://127.0.0.1:11500" and local.model == "llama3.1:8b"
+    portal = build_runtime_config(config, agent_id="portal").providers.openai
+    assert portal.base_url == PORTAL_BASE_URL and portal.api_key_env == "CORTENSOR_API_KEY"
+
+
 def test_write_config_uses_the_official_init_and_stays_in_process(project: StarterPaths):
     profiles = describe_profiles({}, local_model="llama3.1:8b")
     path = write_config(project, profiles, {}, force=False)
