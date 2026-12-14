@@ -1,0 +1,70 @@
+"""The generated OpenMinion config: four agents, in-process, a default that can always start."""
+
+from __future__ import annotations
+
+import json
+
+from cortensor_starter.paths import StarterPaths
+from cortensor_starter.profiles import (
+    PORTAL_BASE_URL,
+    agent_entries,
+    configured_model,
+    default_agent,
+    describe_profiles,
+    write_config,
+)
+
+
+def test_profiles_follow_the_environment():
+    profiles = describe_profiles({}, local_model=None)
+    assert profiles["offline"].ready
+    assert not profiles["local"].ready
+    assert not profiles["portal"].ready and "CORTENSOR_API_KEY" in profiles["portal"].needs
+    assert not profiles["router"].ready
+
+    env = {"CORTENSOR_API_KEY": "k", "CORTENSOR_ROUTER_URL": "http://127.0.0.1:5010", "CORTENSOR_SESSION_ID": "7"}
+    profiles = describe_profiles(env, local_model="gemma4:e2b")
+    assert all(profile.ready for profile in profiles.values())
+
+
+def test_default_agent_is_never_a_profile_that_cannot_start():
+    assert default_agent(describe_profiles({}, local_model=None)) == "offline"
+    assert default_agent(describe_profiles({"CORTENSOR_API_KEY": "k"}, local_model=None)) == "offline"
+    assert default_agent(describe_profiles({}, local_model="llama3.1:8b")) == "local"
+
+
+def test_portal_agent_stores_only_the_key_name():
+    agents = agent_entries(describe_profiles({"CORTENSOR_API_KEY": "secret"}, None), {"CORTENSOR_API_KEY": "secret"})
+    overrides = agents["portal"]["model_connections"]["cortensor-portal"]["provider_config_overrides"]
+    assert overrides["api_key"] == ""
+    assert overrides["api_key_env"] == "CORTENSOR_API_KEY"
+    assert overrides["base_url"] == PORTAL_BASE_URL
+    assert "secret" not in json.dumps(agents)
+
+
+def test_router_session_is_written_only_when_it_is_a_real_id():
+    env = {"CORTENSOR_ROUTER_URL": "http://127.0.0.1:5010", "CORTENSOR_SESSION_ID": "42"}
+    agents = agent_entries(describe_profiles(env, None), env)
+    overrides = agents["router"]["model_connections"]["cortensor-router"]["provider_config_overrides"]
+    assert overrides["session_id"] == 42
+    assert overrides["base_url"] == "http://127.0.0.1:5010"
+
+    env["CORTENSOR_SESSION_ID"] = "abc"
+    agents = agent_entries(describe_profiles(env, None), env)
+    assert "session_id" not in agents["router"]["model_connections"]["cortensor-router"]["provider_config_overrides"]
+
+
+def test_write_config_uses_the_official_init_and_stays_in_process(project: StarterPaths):
+    profiles = describe_profiles({}, local_model="llama3.1:8b")
+    path = write_config(project, profiles, {}, force=False)
+    config = json.loads(path.read_text(encoding="utf-8"))
+    assert set(config["agents"]) == {"offline", "local", "portal", "router"}
+    assert config["default_agent"] == "local"
+    assert config["runtime"]["process_mode"] == "single-process"
+    assert config["runtime"]["daemon_auto_start"] is False
+    assert configured_model(project, "local") == "llama3.1:8b"
+    assert configured_model(project, "offline") == "echo"
+    # A second run keeps the file and refreshes the agents in place.
+    write_config(project, describe_profiles({}, local_model=None), {}, force=False)
+    config = json.loads(path.read_text(encoding="utf-8"))
+    assert config["default_agent"] == "offline"
