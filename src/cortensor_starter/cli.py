@@ -207,7 +207,7 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
         if args.profile == "offline":
             _say("The `offline` profile now runs the same agent on OpenMinion's echo provider (no model; it checks the wiring):")
         elif args.profile == "local":
-            _say("The `local` agent now reads the best match and explains it (a laptop model takes 1 to 2 minutes):")
+            _say("The `local` agent now reads the best match and explains it (a laptop model takes 1 to 3 minutes):")
         else:
             _say(f"The `{args.profile}` agent now reads the best match and explains it (about 8 model calls per turn):")
 

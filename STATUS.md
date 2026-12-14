@@ -1,0 +1,26 @@
+# Project Status - Cortensor Starter
+
+**Maintainer:** @Sanchay117
+**Current Version:** v0.1.0
+**Status:** Active
+
+## ✅ Current State
+- `starter init` writes a project-local, in-process OpenMinion 0.1.26 config with four profiles: `offline`, `local` (Ollama), `portal` (Cortensor Portal) and `router` (your Cortensor router). The local model runs as an 8,192-token-window variant, because OpenMinion leaves Ollama on its 4,096-token default.
+- `starter doctor` runs 12 first-run checks, each with a fix and, where one exists, the upstream issue.
+- `starter explain` is the example agent: tracker search in code, a check turn that reads the best match, evidence checks in code (issue numbers, a quoted phrase of the error, a workaround the issue shows failing), and an approval-gated draft turn when nothing is confirmed. Run end to end on local `llama3.1:8b` through Ollama on a known and an unfiled error.
+- `starter receipts` keeps one receipt per agent turn: model calls by purpose, tokens, time, run and request ids, approvals.
+- `starter trial` sends one keyless request to the public router's trial route.
+- 73 offline tests (no model, no network), a live test for the local profile, and CI on Python 3.11 and 3.12.
+- Nine repro scripts and ten upstream findings, four of them new and ready to file, six adding evidence to known issues (`upstream/FINDINGS.md`).
+
+## 🔧 Next Steps
+- Run the example agent on Gemma 4 through Ollama and on Cortensor Portal, and add the receipts to `BUILDING_BLOCKS_TESTED.md`.
+- File findings 1 to 4 on openminion/openminion and follow them to a fix.
+- Re-test on each new OpenMinion release (`make test`, then `make live`) and move the pin.
+- A second example workflow that uses the same profiles, doctor and receipts.
+
+## 🐞 Known Issues
+- Small local models sometimes answer without reading an issue. The starter retries once in a fresh session and flags any answer that is still a guess.
+- The `portal` and `router` profiles are written and checked by `starter doctor`, but have not completed a run yet: we have no Portal key, and the public router's trial request timed out (504 after 301 s on Dec 14 2026).
+- One `starter explain` makes 8 to 15 model calls on OpenMinion 0.1.26 (a check turn, plus a retry or a draft turn when needed), so an answer takes 1 to 3 minutes on a laptop model.
+- Drafts written by an 8B local model are thin (one said "Steps to reproduce: N/A"). The versions, platform and the error as pasted are added by code, and you review every draft before filing it.
