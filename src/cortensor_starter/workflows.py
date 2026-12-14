@@ -147,11 +147,12 @@ _FILLER = {
 def quoted_phrase(error_text: str, issue_text: str, min_words: int = 3) -> str:
     """The longest run of words from the error that the issue text repeats, or "".
 
-    A run counts only with at least two words that are not filler ("belongs to target"
-    counts, "is not a" does not). This is the code's own evidence for a match, independent
-    of what the model concluded.
+    Returned as it appears in the error. A run counts only with at least two words that are
+    not filler ("belongs to target" counts, "is not a" does not). This is the code's own
+    evidence for a match, independent of what the model concluded.
     """
-    error_words = _WORD.findall(error_text.lower())[:400]
+    spans = list(_WORD.finditer(error_text.lower()))[:400]
+    error_words = [span.group(0) for span in spans]
     issue_words = _WORD.findall(issue_text.lower())[:6000]
     best_len, best_end = 0, 0
     previous = [0] * (len(issue_words) + 1)
@@ -166,7 +167,12 @@ def quoted_phrase(error_text: str, issue_text: str, min_words: int = 3) -> str:
         previous = current
     if best_len < min_words:
         return ""
-    return " ".join(error_words[best_end - best_len : best_end])
+    return error_text[spans[best_end - best_len].start() : spans[best_end - 1].end()]
+
+
+def covers_error(error_text: str, phrase: str) -> bool:
+    """True when the phrase is the whole error, word for word."""
+    return bool(phrase) and _WORD.findall(phrase.lower()) == _WORD.findall(error_text.lower())
 
 
 def match_strength(verdict: Verdict | None, quote: str) -> str:
@@ -183,9 +189,12 @@ def match_strength(verdict: Verdict | None, quote: str) -> str:
 
 
 def wants_draft(verdict: Verdict | None, quote: str) -> bool:
-    """Draft a report when nothing matched, or when the only match is a weak guess."""
-    strength = match_strength(verdict, quote)
-    return strength == "none" or (strength == "possible" and verdict is not None and verdict.confidence == "low" and not quote)
+    """Draft a report unless the issue the agent named repeats the error.
+
+    The code decides, not the model's confidence: a small model called an unrelated issue a
+    match with high confidence. A draft is only saved if the developer approves it.
+    """
+    return verdict is not None and (not verdict.known or not quote)
 
 
 def describe_event(event: Any) -> str | None:

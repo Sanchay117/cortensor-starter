@@ -41,7 +41,7 @@ Known: yes or no
 Issue: #number, or none
 Confidence: high, medium or low
 Summary: one sentence on what is going wrong
-Workaround: the workaround written in the issue, or none
+Workaround: a command, flag or setting that the issue shows working, copied from it, or none
 Next step: one sentence on what the developer should do now"""
 
 DRAFT_INSTRUCTIONS = """\
@@ -103,12 +103,18 @@ _LABEL = re.compile(
     re.IGNORECASE,
 )
 _NUMBER = re.compile(r"#?\s*(\d{2,5})\b")
-_EMPTY = {"", "none", "n/a", "na", "-", "null", "no workaround", "none in the issue", "not given"}
+# "none", and answers that say there is none before guessing one anyway
+# ("Not specified in the issue, but it may be possible to ...").
+_NO_VALUE = re.compile(
+    r"^(none|n/?a|null|-|no (known )?workaround|not (specified|mentioned|given|stated|provided|listed)|"
+    r"the issue (does not|doesn't) (give|mention|provide|list))\b",
+    re.IGNORECASE,
+)
 
 
 def _clean(value: str) -> str:
     value = value.strip().strip("*_").strip()
-    return "" if value.lower().rstrip(".") in _EMPTY else value
+    return "" if not value or _NO_VALUE.match(value) else value
 
 
 def _labeled_fields(text: str) -> dict[str, str]:
@@ -119,7 +125,9 @@ def _labeled_fields(text: str) -> dict[str, str]:
         if match:
             current = match.group(1).lower().replace(" ", "_")
             fields[current] = match.group(2).strip()
-        elif current and line.strip():
+        elif not line.strip():
+            current = ""  # a blank line ends the field; text after it is commentary
+        elif current:
             fields[current] = f"{fields[current]} {line.strip()}".strip()
     return fields
 

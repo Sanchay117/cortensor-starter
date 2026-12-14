@@ -23,7 +23,10 @@ def _say(text: str = "", indent: int = 0) -> None:
         return
     prefix = " " * indent
     for paragraph in text.split("\n"):
-        print(textwrap.fill(paragraph, WRAP, initial_indent=prefix, subsequent_indent=prefix) if paragraph else "")
+        wrapped = textwrap.fill(
+            paragraph, WRAP, initial_indent=prefix, subsequent_indent=prefix, break_on_hyphens=False
+        )
+        print(wrapped if paragraph else "")
 
 
 def _load_dotenv(paths: StarterPaths) -> None:
@@ -98,6 +101,7 @@ def cmd_doctor(args: argparse.Namespace, paths: StarterPaths) -> int:
                 WRAP,
                 initial_indent=f"{marks.get(check.status, check.status):<5} ",
                 subsequent_indent=" " * 6,
+                break_on_hyphens=False,
             )
         )
         if check.fix:
@@ -149,7 +153,7 @@ def _cli_approver(assume_yes: bool):
 
 def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
     from .receipts import render
-    from .workflows import explain_error
+    from .workflows import covers_error, explain_error
 
     error_text = " ".join(args.error).strip()
     if error_text in {"", "-"}:
@@ -203,7 +207,9 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
             heading = "Known issue" if outcome.match == "strong" else "Possible match"
             _say(f"{heading}: #{verdict.issue} (the agent's confidence: {verdict.confidence})")
             _say(f"https://github.com/openminion/openminion/issues/{verdict.issue}", indent=2)
-            if outcome.evidence:
+            if outcome.evidence and covers_error(error_text, outcome.evidence):
+                _say("Evidence: the issue quotes your error word for word.")
+            elif outcome.evidence:
                 _say(f'Evidence: the issue repeats "{outcome.evidence}" from your error.')
         else:
             _say(f"No known issue matched (the agent's confidence: {verdict.confidence}).")

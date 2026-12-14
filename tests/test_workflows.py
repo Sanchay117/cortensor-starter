@@ -23,6 +23,7 @@ from cortensor_starter.workflows import (
     TurnResult,
     check_numbers,
     check_verdict,
+    covers_error,
     describe_event,
     explain_error,
     is_runtime_stop,
@@ -61,7 +62,11 @@ ISSUE_717 = IssueDetail(
 
 
 def test_quoted_phrase_finds_the_error_inside_an_issue():
-    assert quoted_phrase(SESSION_ERROR, ISSUE_603.body) == "valueerror session cli-run belongs to target api-user not cli-user"
+    phrase = quoted_phrase(SESSION_ERROR, ISSUE_603.body)
+    assert phrase == "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user"
+    assert covers_error(SESSION_ERROR, phrase)
+    partial = quoted_phrase("RuntimeError: x belongs to target y in a new place", ISSUE_603.body)
+    assert partial == "belongs to target" and not covers_error("RuntimeError: x belongs to target y", partial)
     assert quoted_phrase(KEYLESS_ERROR, ISSUE_717.title + "\n" + ISSUE_717.body) == ""
     # Filler runs do not count as evidence.
     assert quoted_phrase("it is not a bug", "this is not a problem") == ""
@@ -70,7 +75,8 @@ def test_quoted_phrase_finds_the_error_inside_an_issue():
 def test_match_strength_and_draft_rule():
     strong = Verdict(known=True, issue=603, confidence="high")
     weak = Verdict(known=True, issue=717, confidence="low")
-    unsure = Verdict(known=True, issue=717, confidence="high")
+    confident_guess = Verdict(known=True, issue=717, confidence="high")
+    quoted_but_unsure = Verdict(known=True, issue=629, confidence="low")
     nothing = Verdict(known=False, confidence="medium")
     assert match_strength(strong, "belongs to target") == "strong"
     assert match_strength(strong, "") == "possible"
@@ -79,8 +85,12 @@ def test_match_strength_and_draft_rule():
     assert match_strength(None, "") == ""
     assert not wants_draft(strong, "belongs to target")
     assert wants_draft(nothing, "")
-    assert wants_draft(weak, "")  # a low-confidence guess with no shared wording
-    assert not wants_draft(unsure, "")  # the developer decides; the CLI shows it as a possible match
+    assert wants_draft(weak, "")
+    # The code decides, not the model's confidence: llama3.1:8b called #717 a match with high confidence.
+    assert wants_draft(confident_guess, "")
+    # An issue that repeats the error already reports it, so no duplicate draft.
+    assert not wants_draft(quoted_but_unsure, "belongs to target")
+    assert not wants_draft(None, "")
 
 
 def test_error_lines_keep_the_quoted_error():
@@ -115,6 +125,22 @@ def test_parse_verdict_reads_the_six_labeled_lines():
 def test_parse_verdict_treats_none_as_empty():
     verdict = parse_verdict("Known: no\nIssue: none\nConfidence: low\nSummary: s\nWorkaround: none\nNext step: n")
     assert verdict is not None and not verdict.known and verdict.issue is None and verdict.workaround == ""
+
+
+def test_parse_verdict_drops_guesses_and_trailing_commentary():
+    # Seen from llama3.1:8b on Dec 14: a "not specified" workaround followed by a guess, and a
+    # closing paragraph after the six lines.
+    text = (
+        "Based on the results of the read_issue tool:\n\n"
+        "* Known: yes\n* Issue: #603\n* Confidence: high\n* Summary: Routes disagree on ownership.\n"
+        "* Workaround: Not specified in the issue, but it may be possible to update the CLI code.\n"
+        "* Next step: Start a new session id.\n\n"
+        "The developer should now investigate the CLI code."
+    )
+    verdict = parse_verdict(text)
+    assert verdict is not None and verdict.issue == 603
+    assert verdict.workaround == ""
+    assert verdict.next_step == "Start a new session id."
 
 
 def test_parse_verdict_still_accepts_json():
@@ -306,7 +332,7 @@ def run_scripted(monkeypatch, paths: StarterPaths, script, error: str, approve=l
 def test_known_error_is_one_check_turn(monkeypatch, offline_project: StarterPaths):
     outcome, runtime, lines = run_scripted(monkeypatch, offline_project, [read_then_answer(603, KNOWN_603)], SESSION_ERROR)
     assert outcome.verdict is not None and outcome.verdict.known and outcome.verdict.issue == 603
-    assert outcome.match == "strong" and "belongs to target" in outcome.evidence
+    assert outcome.match == "strong" and covers_error(SESSION_ERROR, outcome.evidence)
     assert outcome.warnings == [] and not outcome.drafted
     assert [agent["tools"] for agent in runtime.agents] == [["read_issue"]]
     rows = receipts.load(offline_project.receipts)
