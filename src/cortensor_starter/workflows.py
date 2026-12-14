@@ -458,6 +458,10 @@ class _Turns:
 
         receipt.wall_seconds = round(time.monotonic() - started, 1)
         receipt.tools_used = log.calls
+        # Count from the tools themselves: on 2026-12-14 OpenMinion's stats said 1 tool call
+        # for a turn that ran read_issue twice, after the closure judge continued the turn.
+        receipt.runtime_tool_calls = receipt.tool_calls
+        receipt.tool_calls = max(receipt.tool_calls, len(log.calls))
         turn.read_any = any(call.get("tool") == "read_issue" and call.get("found") for call in log.calls)
         turn.drafts = list(log.saved_drafts)
         if step == "check":

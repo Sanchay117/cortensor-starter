@@ -32,7 +32,8 @@ class Receipt:
     session_id: str = ""
     llm_calls: int = 0
     calls_by_purpose: dict[str, int] = field(default_factory=dict)
-    tool_calls: int = 0
+    tool_calls: int = 0  # calls the starter's tools saw (see runtime_tool_calls)
+    runtime_tool_calls: int = 0  # what OpenMinion's run stats reported
     tool_errors: int = 0
     input_tokens: int = 0
     output_tokens: int = 0

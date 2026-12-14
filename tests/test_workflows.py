@@ -361,6 +361,18 @@ def test_a_contradicted_workaround_is_reported_with_the_issues_own_line(monkeypa
     assert "rc=1" in outcome.workaround_conflict
 
 
+def test_receipts_count_the_tool_calls_the_tools_saw(monkeypatch, offline_project: StarterPaths):
+    def read_twice(tools, on_delta, approval_callback):
+        tools["read_issue"](717)
+        tools["read_issue"](603)
+        return KNOWN_603
+
+    run_scripted(monkeypatch, offline_project, [read_twice], SESSION_ERROR)
+    row = receipts.load(offline_project.receipts)[0]
+    # The scripted runtime reports 1, as OpenMinion did for a real turn that read twice.
+    assert (row["tool_calls"], row["runtime_tool_calls"]) == (2, 1)
+
+
 def test_known_error_is_one_check_turn(monkeypatch, offline_project: StarterPaths):
     outcome, runtime, lines = run_scripted(monkeypatch, offline_project, [read_then_answer(603, KNOWN_603)], SESSION_ERROR)
     assert outcome.verdict is not None and outcome.verdict.known and outcome.verdict.issue == 603
