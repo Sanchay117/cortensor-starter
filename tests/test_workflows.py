@@ -24,6 +24,7 @@ from cortensor_starter.workflows import (
     TurnResult,
     check_numbers,
     check_verdict,
+    contradicted_flag,
     contradicting_statement,
     covers_error,
     describe_event,
@@ -36,6 +37,7 @@ from cortensor_starter.workflows import (
     retry_reason,
     strip_agent_prefix,
     wants_draft,
+    working_instead,
 )
 
 SESSION_ERROR = "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user'"
@@ -343,7 +345,10 @@ RESULTS_603 = (
 def test_a_workaround_the_issue_shows_failing_is_caught():
     # What llama3.1:8b answered for #603 on 2026-12-14.
     wrong = "Use `openminion run --session cli-run --reset-session`"
-    assert "rc=1" in contradicting_statement(wrong, RESULTS_603)
+    flag, failing = contradicted_flag(wrong, RESULTS_603)
+    assert flag == "--reset-session" and "rc=1" in failing
+    # The sibling row that works comes from the issue too, never from the model.
+    assert working_instead(flag, failing, RESULTS_603).startswith("| `run --session <new-id>` | rc=0")
     # The workaround the table shows working is not flagged, and neither is one with no flag.
     assert contradicting_statement("Use `openminion run --session my-new-id`", RESULTS_603) == ""
     assert contradicting_statement("start a new session id", RESULTS_603) == ""
@@ -359,6 +364,8 @@ def test_a_contradicted_workaround_is_reported_with_the_issues_own_line(monkeypa
     outcome, _, _ = run_scripted(monkeypatch, offline_project, [read_then_answer(603, answer)], SESSION_ERROR)
     assert outcome.match == "strong"
     assert "rc=1" in outcome.workaround_conflict
+    assert (outcome.conflict_flag, outcome.conflict_issue) == ("--reset-session", 603)
+    assert "<new-id>" in outcome.working_instead
 
 
 def test_receipts_count_the_tool_calls_the_tools_saw(monkeypatch, offline_project: StarterPaths):
@@ -536,7 +543,7 @@ def test_prose_that_stays_prose_is_checked_against_what_was_read(monkeypatch, of
     outcome, _, _ = run_scripted(monkeypatch, offline_project, script, SESSION_ERROR)
     assert outcome.verdict is None
     assert (outcome.conflict_flag, outcome.conflict_issue) == ("--reset-session", 603)
-    assert "rc=1" in outcome.workaround_conflict
+    assert "rc=1" in outcome.workaround_conflict and "rc=0" in outcome.working_instead
 
 
 def test_a_runtime_stop_is_not_shown_as_an_answer(monkeypatch, offline_project: StarterPaths):

@@ -70,6 +70,7 @@ class TurnResult:
     workaround_conflict: str = ""  # the issue's own statement that the workaround fails
     conflict_flag: str = ""  # the flag that statement is about
     conflict_issue: int = 0  # the issue that reports it failing
+    working_instead: str = ""  # the same issue's statement that a sibling command works
     log: ToolLog | None = None  # what the tools saw, to seed a follow-up turn
 
 
@@ -102,6 +103,7 @@ class ExplainOutcome:
     workaround_conflict: str = ""  # the issue's own statement that the suggested workaround fails
     conflict_flag: str = ""  # the flag that statement is about
     conflict_issue: int = 0  # the issue that reports it failing
+    working_instead: str = ""  # the same issue's statement that a sibling command works
     reply: str = ""
     draft_reply: str = ""  # the draft turns' own replies, for --raw
     drafted: bool = False  # a draft turn ran
@@ -250,6 +252,22 @@ def contradicted_flag(text: str, issue_text: str) -> tuple[str, str]:
 def contradicting_statement(workaround: str, issue_text: str) -> str:
     """The issue's own statement that the workaround's flag fails, or ""."""
     return contradicted_flag(workaround, issue_text)[1]
+
+
+def working_instead(flag: str, failing: str, issue_text: str) -> str:
+    """The issue's own statement that a sibling of the failing command works, or "".
+
+    Siblings share another flag with the failing statement: in #603 the row
+    `run --session cli-run --reset-session` fails with rc=1 and the row
+    `run --session <new-id>` works with rc=0.
+    """
+    others = [other for other in dict.fromkeys(_FLAG.findall(failing)) if other != flag]
+    for statement in _statements(issue_text):
+        if statement == failing or not _WORKS.search(statement) or _FAILS.search(statement):
+            continue
+        if any(re.search(rf"(?<![\w-]){re.escape(other)}(?![\w-])", statement) for other in others):
+            return statement[:240]
+    return ""
 
 
 def match_strength(verdict: Verdict | None, quote: str) -> str:
@@ -475,9 +493,11 @@ class _Turns:
                     else:
                         checks = [(reply, number) for number in log.issue_texts]
                     for text, number in checks:
-                        flag, statement = contradicted_flag(text, log.issue_texts.get(number or 0, ""))
+                        issue_text = log.issue_texts.get(number or 0, "")
+                        flag, statement = contradicted_flag(text, issue_text)
                         if statement:
                             turn.conflict_flag, turn.workaround_conflict, turn.conflict_issue = flag, statement, number
+                            turn.working_instead = working_instead(flag, statement, issue_text)
                             break
 
         receipt.wall_seconds = round(time.monotonic() - started, 1)
@@ -532,7 +552,7 @@ def _use_check(outcome: ExplainOutcome, check: TurnResult) -> None:
     outcome.reply, outcome.verdict, outcome.warnings = check.reply, check.verdict, check.warnings
     outcome.evidence, outcome.recovered = check.quote, check.recovered
     outcome.workaround_conflict, outcome.conflict_flag = check.workaround_conflict, check.conflict_flag
-    outcome.conflict_issue = check.conflict_issue
+    outcome.conflict_issue, outcome.working_instead = check.conflict_issue, check.working_instead
     outcome.match = match_strength(check.verdict, check.quote)
 
 

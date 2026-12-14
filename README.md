@@ -147,8 +147,9 @@ known bug?"
 3. **Check in code.** The answer is parsed into a pydantic `Verdict` (`prompts.py`). Every
    issue number in it must come from a tool result; an answer given without reading is retried
    once in a fresh session. The match is strong only when the issue repeats a phrase of your
-   error, whatever confidence the model claims, and a workaround the issue itself reports
-   failing is shown as "none confirmed", with the issue's line.
+   error, whatever confidence the model claims. When the issue itself reports a suggested flag
+   failing, the answer quotes that row and the issue's own working row next to it. A prose
+   answer gets one request for the six lines, in the same session.
 4. **Draft turn, when nothing is confirmed.** A second agent continues the same session with
    one tool, `save_report_draft`. It is a plain `@tool`, so OpenMinion's action policy asks
    first: the starter's `approval_callback` shows you the draft and waits for y/N. If the model

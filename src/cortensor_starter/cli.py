@@ -146,10 +146,15 @@ def cmd_doctor(args: argparse.Namespace, paths: StarterPaths) -> int:
 
 
 def _conflict_note(outcome: Any) -> None:
-    """For a prose answer: a flag in it that an issue the agent read reports failing."""
-    if outcome.workaround_conflict:
-        _say(f"Careful: this answer mentions `{outcome.conflict_flag}`, and #{outcome.conflict_issue} reports it failing:")
-        _say(outcome.workaround_conflict, indent=2)
+    """A flag in the answer that an issue the agent read reports failing, in the issue's words."""
+    if not outcome.workaround_conflict:
+        return
+    issue = outcome.conflict_issue
+    _say(f"Careful: #{issue} reports `{outcome.conflict_flag}` failing:")
+    _say(outcome.workaround_conflict, indent=2)
+    if outcome.working_instead:
+        _say("and shows this working instead:")
+        _say(outcome.working_instead, indent=2)
 
 
 def _cli_approver(assume_yes: bool):
@@ -256,9 +261,8 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
                 if verdict.summary:
                     _say(f"What is going wrong: {verdict.summary}")
                 if outcome.workaround_conflict:
-                    _say(f'Workaround: none confirmed. The agent suggested "{verdict.workaround}",')
-                    _say(f"but #{verdict.issue} itself reports that failing:")
-                    _say(outcome.workaround_conflict, indent=2)
+                    _say(f"Workaround the agent suggested: {verdict.workaround}")
+                    _conflict_note(outcome)
                 else:
                     _say(f"Workaround: {verdict.workaround or 'the issue gives none yet; follow it for updates.'}")
                 if verdict.next_step:

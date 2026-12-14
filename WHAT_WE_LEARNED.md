@@ -42,9 +42,11 @@ Building a starter for Cortensor builders on OpenMinion 0.1.26, Dec 14 2026.
    code checks what the model cannot fake: every issue number in the answer must come from a
    tool result; an answer given without reading any issue is a guess (one retry in a fresh
    session); a match is "strong" only when the issue repeats a phrase of the error, whatever
-   confidence the model claims; and a workaround is shown as "none confirmed", with the
-   issue's own line, when the issue reports that flag failing and never working. #603 repeats
-   the whole error; #717 repeats nothing, so it shows as a lead and the agent drafts a report.
+   confidence the model claims; and when the issue reports a suggested flag failing and never
+   working, the answer quotes that row and the issue's own working row. After the window fix,
+   `llama3.1:8b` still offered `--reset-session` once in four runs; the CLI then printed #603's
+   rc=1 row and its `--session <new-id>` rc=0 row. #603 repeats the whole error; #717 repeats
+   nothing, so it shows as a lead and the agent drafts a report.
 
 7. **Don't ask for JSON on 0.1.26, and don't rely on `output_type`.** Our first design asked
    for one JSON object. On Ollama a correct turn then ended with "closure judgment
