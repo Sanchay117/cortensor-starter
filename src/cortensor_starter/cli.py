@@ -146,11 +146,12 @@ def cmd_doctor(args: argparse.Namespace, paths: StarterPaths) -> int:
 
 
 def _cli_approver(assume_yes: bool):
+    from .tools import report_body_text
+
     def approve(tool_name: str, tool_args: dict[str, Any]) -> bool:
         _say()
-        if tool_name == "save_report_draft" and not (
-            str(tool_args.get("title", "")).strip() and str(tool_args.get("body", "")).strip()
-        ):
+        body_text = report_body_text(tool_args.get("body", "")) if tool_name == "save_report_draft" else ""
+        if tool_name == "save_report_draft" and not (str(tool_args.get("title", "")).strip() and body_text):
             # The tool writes nothing without a title and a body, so this call cannot
             # change anything; letting it through makes the agent send the content.
             _say("The agent called save_report_draft with no title or body. It writes nothing like that,")
@@ -159,7 +160,7 @@ def _cli_approver(assume_yes: bool):
         _say(f"The agent wants to run `{tool_name}`:")
         if tool_name == "save_report_draft":
             _say(f"title: {tool_args.get('title', '')}", indent=2)
-            body = str(tool_args.get("body", "")).strip().splitlines()
+            body = body_text.splitlines()
             for line in body[:12]:
                 _say(line, indent=4)
             if len(body) > 12:

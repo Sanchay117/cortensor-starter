@@ -92,6 +92,50 @@ def error_lines(body: str, limit: int = 1200) -> str:
     return "\n".join(kept)
 
 
+_TABLE_SEPARATOR = re.compile(r"^\|?[\s:\-|]+\|?$")
+_HEADING = re.compile(r"^#{1,6}\s+(.*)$")
+# Sections written for maintainers, not for someone looking for a workaround.
+_MAINTAINER_SECTIONS = ("cause", "root cause", "suggested fix", "proposed fix", "environment", "fix")
+_OUTCOME_CUES = (
+    (re.compile(r"\bwork\s?around\b", re.IGNORECASE), 3),
+    (re.compile(r"\b(works?|worked|succeeds?|only)\b", re.IGNORECASE), 2),
+    (re.compile(r"\b(rc|exit(?: code)?)\s*[=:]?\s*\d\b", re.IGNORECASE), 2),
+    (re.compile(r"\b(cannot|can't|does not|doesn't|no longer|instead|recovers?|fixed)\b", re.IGNORECASE), 1),
+)
+
+
+def outcome_lines(body: str, limit: int = 1100, line_limit: int = 300) -> str:
+    """Lines of an issue that say what works, what fails, or a workaround.
+
+    OpenMinion 0.1.26 cuts every string in a tool result at 1,200 characters, so a long
+    report's results table never reaches the model when the body is sent whole. These lines
+    go in their own field: table rows first, then sentences with workaround and result
+    words, kept in the report's order.
+    """
+    candidates: list[tuple[int, int, str]] = []
+    section = ""
+    for position, raw in enumerate(body.splitlines()):
+        line = raw.strip()
+        heading = _HEADING.match(line)
+        if heading:
+            section = heading.group(1).strip().lower()
+            continue
+        if not line or section in _MAINTAINER_SECTIONS or _TABLE_SEPARATOR.match(line):
+            continue
+        score = 3 if line.startswith("|") else 0
+        score += sum(weight for cue, weight in _OUTCOME_CUES if cue.search(line))
+        if score:
+            candidates.append((score, position, line[:line_limit]))
+    chosen: list[tuple[int, str]] = []
+    total = 0
+    for score, position, line in sorted(candidates, key=lambda item: (-item[0], item[1])):
+        if total + len(line) + 1 > limit:
+            continue
+        chosen.append((position, line))
+        total += len(line) + 1
+    return "\n".join(line for _, line in sorted(chosen))
+
+
 def keywords(text: str, limit: int = 8) -> list[str]:
     """Pull search terms out of an error message: identifiers and rare words first."""
     seen: list[str] = []
@@ -234,8 +278,11 @@ class IssueSource:
             return None
         self.last_source = "snapshot"
         body = str(issue.get("body", ""))
+        # Headings, so the line pickers treat each as its own section of the report.
         if issue.get("error_lines"):
-            body += f"\n\n[Error lines from the full report]\n{issue['error_lines']}"
+            body += f"\n\n## Error lines from the full report\n\n{issue['error_lines']}"
+        if issue.get("outcome_lines"):
+            body += f"\n\n## What works or fails, from the full report\n\n{issue['outcome_lines']}"
         return IssueDetail(
             number=int(issue["number"]),
             title=str(issue.get("title", "")),

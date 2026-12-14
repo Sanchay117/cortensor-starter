@@ -2,9 +2,10 @@
 
 Usage: uv run python scripts/refresh_issue_snapshot.py
 Uses GITHUB_TOKEN when set (unauthenticated: 60 requests an hour is plenty).
-Keeps only what search needs: number, title, state, labels, dates, link, the
-first 600 characters of the issue body, and the lines of the full body that read
-like error output (up to 1,200 characters).
+Keeps only what search and the example agent need: number, title, state, labels,
+dates, link, the first 600 characters of the issue body, the lines of the full body
+that read like error output (up to 1,200 characters), and the lines that say what
+works or fails (up to 800 characters).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import httpx
 
-from cortensor_starter.issues import error_lines
+from cortensor_starter.issues import error_lines, outcome_lines
 
 REPO = "openminion/openminion"
 OUT = Path(__file__).resolve().parents[1] / "src" / "cortensor_starter" / "data" / "openminion_issues.json"
@@ -63,6 +64,7 @@ def main() -> int:
                         "url": item.get("html_url", ""),
                         "body": (item.get("body") or "")[:BODY_CHARS],
                         "error_lines": error_lines(item.get("body") or ""),
+                        "outcome_lines": outcome_lines(item.get("body") or "", limit=800),
                     }
                 print(f"{direction} page {page}: {len(items)} items, {len(by_number)} issues so far", file=sys.stderr)
                 if met_other_half:
@@ -74,8 +76,8 @@ def main() -> int:
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "count": len(issues),
         "note": (
-            "Public issue metadata, the first 600 characters of each body and its error-looking "
-            "lines, for offline search and the evidence check."
+            "Public issue metadata, the first 600 characters of each body, its error-looking "
+            "lines and its lines on what works or fails, for offline search and the evidence check."
         ),
         "issues": issues,
     }

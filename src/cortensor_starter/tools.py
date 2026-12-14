@@ -10,6 +10,7 @@ check counts dated tool output as live evidence, and the model reads the fields.
 
 from __future__ import annotations
 
+import ast
 import json
 import platform
 import re
@@ -21,7 +22,7 @@ from typing import Any
 
 from openminion import tool
 
-from .issues import IssueSource, keywords
+from .issues import IssueSource, error_lines, keywords, outcome_lines
 
 
 @dataclass
@@ -66,6 +67,47 @@ def _slug(text: str) -> str:
 
 def _source_label(source: IssueSource) -> str:
     return "live GitHub search" if source.last_source == "live" else "bundled snapshot of the tracker"
+
+
+def _opening(body: str, limit: int = 700) -> str:
+    """The start of a report, cut at a word boundary."""
+    text = body.strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    return cut[: cut.rfind(" ")].rstrip() + " [...]" if " " in cut else cut
+
+
+def report_body_text(body: Any) -> str:
+    """A report body as markdown, whatever shape the runtime delivered it in.
+
+    On every provider except Portal, OpenMinion decodes JSON-looking strings in tool
+    arguments (openminion#1087). A body the model wrote as a JSON object then arrives as a
+    dict, or as the dict's Python repr when it is turned back into a string; on 2026-12-14
+    a saved draft's body was literally "{'Summary': ..., 'Actual': ...}".
+    """
+    value = body
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("{") and text.endswith("}"):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                try:
+                    value = ast.literal_eval(text)
+                except (ValueError, SyntaxError, MemoryError, RecursionError):
+                    value = text
+    if isinstance(value, dict):
+        sections = []
+        for key, item in value.items():
+            if isinstance(item, (list, tuple)):
+                item_text = "\n".join(f"- {str(entry).strip()}" for entry in item if str(entry).strip())
+            else:
+                item_text = str(item if item is not None else "").strip()
+            if item_text:
+                sections.append(f"## {str(key).strip()}\n\n{item_text}")
+        return "\n\n".join(sections)
+    return str(value if value is not None else "").strip()
 
 
 def environment_facts(error_text: str, profile: str, model: str) -> str:
@@ -123,12 +165,15 @@ def build_tools(
 
     @tool(min_scope="READ_ONLY", idempotent=True)
     def read_issue(number: int) -> dict:
-        """Read one OpenMinion issue by number: title, state, labels and the report text."""
+        """Read one OpenMinion issue by number: title, state, labels, the opening of the
+        report, the error lines it quotes, and the lines that say what works or fails."""
         detail = source.get(number)
         log.add("read_issue", number=number, found=detail is not None, source=source.last_source)
         if detail is None:
             return {"retrieved_at": _now(), "found": False, "number": number}
         log.issue_texts[int(detail.number)] = f"{detail.title}\n{detail.body}"
+        # Separate short fields, not the whole body: OpenMinion cuts each string in a tool
+        # result at 1,200 characters, which dropped #603's results table (2026-12-14).
         return {
             "retrieved_at": _now(),
             "source": _source_label(source),
@@ -138,7 +183,9 @@ def build_tools(
             "state": detail.state,
             "labels": detail.labels,
             "url": detail.url,
-            "body": detail.body[:1800],
+            "opening": _opening(detail.body),
+            "error_lines": error_lines(detail.body, limit=500),
+            "what_works_or_fails": outcome_lines(detail.body),
         }
 
     @tool
@@ -148,7 +195,9 @@ def build_tools(
         Use only when no known issue matches. Give a title and a body with: Summary,
         Steps to reproduce, Expected, Actual. The tool adds the version and environment.
         """
-        if not title.strip() or not body.strip():
+        title = str(title or "").strip()
+        body_text = report_body_text(body)
+        if not title or not body_text:
             # OpenMinion asks for approval before it validates arguments, so an empty call
             # can be approved. Writing nothing makes that harmless.
             log.add("save_report_draft", refused="empty title or body")
@@ -156,7 +205,7 @@ def build_tools(
         drafts_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         path = drafts_dir / f"{stamp}-{_slug(title)}.md"
-        text = f"# {title.strip()}\n\n{body.strip()}\n"
+        text = f"# {title}\n\n{body_text}\n"
         if facts:
             text += f"\n{facts}\n"
         path.write_text(text, encoding="utf-8")

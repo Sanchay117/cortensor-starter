@@ -4,10 +4,47 @@ from pathlib import Path
 
 import httpx
 
-from cortensor_starter.issues import IssueIndex, IssueSource, keywords, load_snapshot
+from cortensor_starter.issues import IssueIndex, IssueSource, keywords, load_snapshot, outcome_lines
 
 DATA = Path(__file__).resolve().parents[1] / "src" / "cortensor_starter" / "data"
 SESSION_ERROR = "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user'"
+
+# The shape of #603: the results table sits past 1,200 characters in the real report.
+REPORT = """## Summary
+
+The daemon and in-process routes disagree about who owns the session id `cli-run`.
+
+## Cause
+
+- `sessions.py:71` raises `ValueError` on a target mismatch, and the fallback path does not catch it.
+
+## Reproduction
+
+| Action after a daemon-routed run | Result |
+| --- | --- |
+| `run` (default `cli-run`), single-process | rc=1, `ValueError`, zero stdout |
+| `run --session cli-run --reset-session` | rc=1, same `ValueError` (reset does not bypass the ownership check) |
+| `run --session <new-id>` | rc=0, creates `<new-id>` as `cli-user` |
+
+## Actual
+
+`--reset-session` cannot recover it; only a different session id works.
+
+## Suggested fix
+
+Make the daemon shape inherit the caller's target instead of defaulting to `api-user`.
+"""
+
+
+def test_outcome_lines_keep_the_results_and_skip_maintainer_sections():
+    lines = outcome_lines(REPORT)
+    assert "| `run --session <new-id>` | rc=0" in lines
+    assert "--reset-session` | rc=1" in lines
+    assert "only a different session id works" in lines
+    assert "| --- |" not in lines  # table separator
+    assert "fallback path does not catch" not in lines  # Cause: for maintainers
+    assert "instead of defaulting" not in lines  # Suggested fix: for maintainers
+    assert len(outcome_lines(REPORT * 20)) <= 1100  # under OpenMinion's 1,200-character cut
 
 
 def test_keywords_prefer_identifiers_and_drop_noise():
