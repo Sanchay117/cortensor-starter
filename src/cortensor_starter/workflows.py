@@ -61,6 +61,23 @@ class TurnResult:
     drafts: list[str] = field(default_factory=list)
     read_any: bool = False
     quote: str = ""  # a phrase from the error that the named issue repeats
+    recovered: bool = False  # the verdict was rebuilt from a free-text answer plus evidence
+
+
+def recover_verdict(reply: str, error_text: str, issue_texts: dict[int, str]) -> tuple[Verdict, str] | None:
+    """Rebuild a verdict from a free-text answer, only when code can confirm it.
+
+    Small models sometimes close the turn in prose ("... GitHub issue #603.") instead of the
+    six lines. When the prose names exactly one issue the agent read, and that issue repeats a
+    phrase of the error, the answer and the evidence agree, so it counts as known.
+    """
+    named = [number for number in mentioned_issues(reply) if number in issue_texts]
+    if len(named) != 1:
+        return None
+    quote = quoted_phrase(error_text, issue_texts[named[0]])
+    if not quote:
+        return None
+    return Verdict(known=True, issue=named[0], confidence="medium"), quote
 
 
 @dataclass
@@ -72,6 +89,7 @@ class ExplainOutcome:
     verdict: Verdict | None = None
     match: str = ""  # strong, possible, none ("" without a verdict)
     evidence: str = ""  # a phrase from the error that the named issue repeats
+    recovered: bool = False  # the verdict came from a free-text answer confirmed by evidence
     reply: str = ""
     drafted: bool = False  # a draft turn ran
     declined: bool = False  # the developer declined the draft write
@@ -337,7 +355,11 @@ class _Turns:
                         if verdict is not None
                         else check_numbers(mentioned_issues(reply), self.candidates, log)
                     )
-                    if verdict is not None and verdict.issue in log.issue_texts:
+                    if verdict is None and (recovered := recover_verdict(reply, self.error_text, log.issue_texts)):
+                        turn.verdict, turn.quote = recovered
+                        turn.recovered = True
+                        receipt.structured_output = "recovered"
+                    elif verdict is not None and verdict.issue in log.issue_texts:
                         turn.quote = quoted_phrase(self.error_text, log.issue_texts[verdict.issue])
                         if verdict.known and not turn.quote:
                             turn.warnings.append(
@@ -449,7 +471,7 @@ def explain_error(
                 outcome.receipts.append(check.receipt)
                 outcome.receipt = check.receipt
                 outcome.reply, outcome.verdict, outcome.warnings = check.reply, check.verdict, check.warnings
-                outcome.evidence = check.quote
+                outcome.evidence, outcome.recovered = check.quote, check.recovered
                 outcome.match = match_strength(check.verdict, check.quote)
                 why = retry_reason(check, outcome.candidates)
                 if not why or attempt > retries:

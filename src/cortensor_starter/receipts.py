@@ -39,7 +39,7 @@ class Receipt:
     max_call_input_tokens: int = 0
     duration_ms: int = 0
     wall_seconds: float = 0.0
-    structured_output: str = "n/a"  # valid, invalid, n/a
+    structured_output: str = "n/a"  # valid, recovered (free text confirmed by evidence), invalid, n/a
     grounded: bool = False  # the answer only names issues the tools returned
     match: str = ""  # check turns: strong, possible or none (see workflows.match_strength)
     approvals: list[dict[str, Any]] = field(default_factory=list)

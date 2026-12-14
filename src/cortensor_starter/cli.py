@@ -204,8 +204,11 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
         _say("agent turn and receipt. For a real answer: `starter explain --profile local \"<error>\"`.")
     elif verdict is not None:
         if verdict.known and verdict.issue:
-            heading = "Known issue" if outcome.match == "strong" else "Possible match"
-            _say(f"{heading}: #{verdict.issue} (the agent's confidence: {verdict.confidence})")
+            if outcome.recovered:
+                _say(f"Known issue: #{verdict.issue} (the agent answered in free text; the evidence check confirms it)")
+            else:
+                heading = "Known issue" if outcome.match == "strong" else "Possible match"
+                _say(f"{heading}: #{verdict.issue} (the agent's confidence: {verdict.confidence})")
             _say(f"https://github.com/openminion/openminion/issues/{verdict.issue}", indent=2)
             if outcome.evidence and covers_error(error_text, outcome.evidence):
                 _say("Evidence: the issue quotes your error word for word.")
@@ -213,12 +216,15 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
                 _say(f'Evidence: the issue repeats "{outcome.evidence}" from your error.')
         else:
             _say(f"No known issue matched (the agent's confidence: {verdict.confidence}).")
-        if verdict.summary:
-            _say(f"What is going wrong: {verdict.summary}")
-        if verdict.known:
-            _say(f"Workaround: {verdict.workaround or 'the issue gives none yet; follow it for updates.'}")
-        if verdict.next_step:
-            _say(f"Next step: {verdict.next_step}")
+        if outcome.recovered:
+            _say(f"The agent said: {outcome.reply.strip()[:600]}")
+        else:
+            if verdict.summary:
+                _say(f"What is going wrong: {verdict.summary}")
+            if verdict.known:
+                _say(f"Workaround: {verdict.workaround or 'the issue gives none yet; follow it for updates.'}")
+            if verdict.next_step:
+                _say(f"Next step: {verdict.next_step}")
     elif outcome.receipt.outcome == "turn_failed":
         _say("OpenMinion stopped the turn without an answer:")
         _say(outcome.receipt.error, indent=2)

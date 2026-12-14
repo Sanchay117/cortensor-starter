@@ -387,6 +387,20 @@ def test_an_unread_answer_is_retried_once_in_a_fresh_session(monkeypatch, offlin
     assert [(row["attempt"], row["grounded"]) for row in rows] == [(1, False), (2, True)]
 
 
+def test_a_free_text_answer_counts_only_when_evidence_confirms_it(monkeypatch, offline_project: StarterPaths):
+    # Seen from llama3.1:8b on Dec 14: the closure judge closed the turn in prose.
+    prose = "The issue is resolved by looking into the maintainer's investigation on GitHub issue #603."
+    outcome, _, _ = run_scripted(monkeypatch, offline_project, [read_then_answer(603, prose)], SESSION_ERROR)
+    assert outcome.recovered and outcome.verdict is not None and outcome.verdict.issue == 603
+    assert outcome.match == "strong" and not outcome.drafted
+    assert receipts.load(offline_project.receipts)[0]["structured_output"] == "recovered"
+
+    # Prose naming an issue that does not repeat the error stays free text.
+    unrelated = "This looks like #717, the provider retry issue."
+    outcome, _, _ = run_scripted(monkeypatch, offline_project, [read_then_answer(717, unrelated)], KEYLESS_ERROR)
+    assert not outcome.recovered and outcome.verdict is None and outcome.reply == unrelated
+
+
 def test_a_runtime_stop_is_not_shown_as_an_answer(monkeypatch, offline_project: StarterPaths):
     stop = "[act] closure judgment unavailable; turn marked unverified and stopped."
     script = [read_then_answer(603, stop), read_then_answer(603, stop)]
