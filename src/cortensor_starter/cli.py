@@ -203,26 +203,39 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
         _say("The echo provider repeated the message, so there is no verdict. The wiring works: search,")
         _say("agent turn and receipt. For a real answer: `starter explain --profile local \"<error>\"`.")
     elif verdict is not None:
-        if verdict.known and verdict.issue:
+        link = f"https://github.com/openminion/openminion/issues/{verdict.issue}"
+        if verdict.known and verdict.issue and outcome.match == "strong":
             if outcome.recovered:
                 _say(f"Known issue: #{verdict.issue} (the agent answered in free text; the evidence check confirms it)")
             else:
-                heading = "Known issue" if outcome.match == "strong" else "Possible match"
-                _say(f"{heading}: #{verdict.issue} (the agent's confidence: {verdict.confidence})")
-            _say(f"https://github.com/openminion/openminion/issues/{verdict.issue}", indent=2)
-            if outcome.evidence and covers_error(error_text, outcome.evidence):
+                _say(f"Known issue: #{verdict.issue} (the agent's confidence: {verdict.confidence})")
+            _say(link, indent=2)
+            if covers_error(error_text, outcome.evidence):
                 _say("Evidence: the issue quotes your error word for word.")
-            elif outcome.evidence:
+            else:
                 _say(f'Evidence: the issue repeats "{outcome.evidence}" from your error.')
+            if outcome.recovered:
+                _say(f"The agent said: {outcome.reply.strip()[:600]}")
+            else:
+                if verdict.summary:
+                    _say(f"What is going wrong: {verdict.summary}")
+                _say(f"Workaround: {verdict.workaround or 'the issue gives none yet; follow it for updates.'}")
+                if verdict.next_step:
+                    _say(f"Next step: {verdict.next_step}")
+        elif verdict.known and verdict.issue:
+            # The agent said known, but the code could not confirm it: a lead, not an answer.
+            _say(f"No confirmed match. The agent named #{verdict.issue} (its confidence: {verdict.confidence}),")
+            if outcome.evidence:
+                _say(f'and #{verdict.issue} repeats "{outcome.evidence}" from your error, but the agent was unsure.')
+            else:
+                _say(f"but #{verdict.issue} repeats no phrase from your error, so treat it as a lead, not an answer.")
+            _say(link, indent=2)
+            if verdict.summary:
+                _say(f"The agent's summary: {verdict.summary}")
         else:
             _say(f"No known issue matched (the agent's confidence: {verdict.confidence}).")
-        if outcome.recovered:
-            _say(f"The agent said: {outcome.reply.strip()[:600]}")
-        else:
             if verdict.summary:
                 _say(f"What is going wrong: {verdict.summary}")
-            if verdict.known:
-                _say(f"Workaround: {verdict.workaround or 'the issue gives none yet; follow it for updates.'}")
             if verdict.next_step:
                 _say(f"Next step: {verdict.next_step}")
     elif outcome.receipt.outcome == "turn_failed":
@@ -238,15 +251,25 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
         _say()
         _say("The agent's raw answer:")
         _say(outcome.reply[:3000], indent=2)
+    if args.raw and outcome.draft_reply:
+        _say("The agent's raw reply in the draft turn:")
+        _say(outcome.draft_reply[:3000], indent=2)
     for warning in outcome.warnings:
         _say(f"check: {warning}")
     if outcome.drafted:
+        _say()
         for draft in outcome.drafts:
-            _say(f"Draft saved: {os.path.relpath(draft, paths.root)} (review it, then file it yourself)")
+            how = (
+                "the agent wrote it in its reply, and you approved saving it"
+                if outcome.saved_from_text
+                else "the agent's save_report_draft call, approved by you"
+            )
+            _say(f"Draft saved: {os.path.relpath(draft, paths.root)} ({how}).")
+            _say("Review it, then file it yourself: nothing is posted anywhere.")
         if outcome.declined:
             _say("You declined the report draft, so nothing was saved.")
         elif not outcome.drafts:
-            _say("The agent did not save a draft this time; rerun to try again.")
+            _say("The agent did not write a draft this time; rerun to try again.")
     for note in outcome.notes:
         _say(f"note: {note}")
     _say()

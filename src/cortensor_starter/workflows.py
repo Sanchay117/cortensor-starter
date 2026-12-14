@@ -7,9 +7,12 @@ about a second), so you see the closest issues at once. Then two agent turns:
    same problem, and answers in six labeled lines with the issue and its workaround.
    An answer given without reading any issue, or a turn OpenMinion stops without an
    answer, is retried once in a fresh session.
-2. Draft, only when nothing matched: the same session continues with one tool,
-   `save_report_draft`. OpenMinion's action policy sends that write to your approval
-   callback first, so nothing is saved unless you say yes.
+2. Draft, when no issue the agent named repeats the error: the same session continues
+   with one tool, `save_report_draft`. OpenMinion's action policy sends that write to
+   your approval callback first, so nothing is saved unless you say yes. A small model
+   sometimes writes the report in its reply instead; it is asked once to call the tool,
+   and if it still does not, the starter offers to save its text through the same
+   approval and the same tool.
 
 The code checks the answer against what the tools actually returned, and every turn
 leaves a receipt.
@@ -32,6 +35,7 @@ from .profiles import configured_model
 from .prompts import (
     CHECK_INSTRUCTIONS,
     DRAFT_INSTRUCTIONS,
+    DRAFT_NUDGE,
     Verdict,
     build_check_message,
     build_draft_message,
@@ -91,7 +95,9 @@ class ExplainOutcome:
     evidence: str = ""  # a phrase from the error that the named issue repeats
     recovered: bool = False  # the verdict came from a free-text answer confirmed by evidence
     reply: str = ""
+    draft_reply: str = ""  # the draft turns' own replies, for --raw
     drafted: bool = False  # a draft turn ran
+    saved_from_text: bool = False  # the draft is the agent's reply text, saved after approval
     declined: bool = False  # the developer declined the draft write
     warnings: list[str] = field(default_factory=list)
     drafts: list[str] = field(default_factory=list)
@@ -213,6 +219,48 @@ def wants_draft(verdict: Verdict | None, quote: str) -> bool:
     match with high confidence. A draft is only saved if the developer approves it.
     """
     return verdict is not None and (not verdict.known or not quote)
+
+
+_SECTION_HEAD = re.compile(
+    r"^[\s#>*_\-]*(summary|steps to reproduce|expected|actual)(?:\s+(?:behaviou?r|result))?[\s*_]*(?::|$)",
+    re.IGNORECASE,
+)
+_TITLE_LINE = re.compile(r"^[\s#>*_\-]*(?:draft\s+)?title[\s*_]*:[\s*_]*(.+?)[\s*_.]*$", re.IGNORECASE)
+
+
+def report_from_text(reply: str) -> tuple[str, str] | None:
+    """A bug report the agent wrote in its reply instead of calling the tool, as (title, body).
+
+    Needs three of the four sections the instructions ask for, so an ordinary answer is
+    never taken for a report. The body starts at the first section; a "Title:" line
+    becomes the title, else the summary's first line does.
+    """
+    title = ""
+    body: list[str] = []
+    sections: set[str] = set()
+    for line in reply.strip().splitlines():
+        named = _TITLE_LINE.match(line)
+        if named:
+            title = title or named.group(1).strip()
+            continue
+        head = _SECTION_HEAD.match(line)
+        if head:
+            sections.add(head.group(1).lower())
+        if sections:
+            body.append(line.rstrip())
+    if len(sections) < 3:
+        return None
+    if not title:
+        for line in body:
+            if _SECTION_HEAD.match(line):
+                inline = line.split(":", 1)[1] if ":" in line else ""
+                line = inline
+            text = line.strip().strip("*_#>- ").strip()
+            if text:
+                title = text
+                break
+    title = title[:100].rstrip(" .")
+    return (title, "\n".join(body).strip()) if title else None
 
 
 def describe_event(event: Any) -> str | None:
@@ -360,12 +408,8 @@ class _Turns:
                         turn.recovered = True
                         receipt.structured_output = "recovered"
                     elif verdict is not None and verdict.issue in log.issue_texts:
+                        # The code's own evidence; match_strength turns it into strong or possible.
                         turn.quote = quoted_phrase(self.error_text, log.issue_texts[verdict.issue])
-                        if verdict.known and not turn.quote:
-                            turn.warnings.append(
-                                f"#{verdict.issue} repeats no phrase from your error, so this match rests on "
-                                "the model's judgment alone. Compare before you rely on it."
-                            )
 
         receipt.wall_seconds = round(time.monotonic() - started, 1)
         receipt.tools_used = log.calls
@@ -376,6 +420,33 @@ class _Turns:
             receipt.match = match_strength(turn.verdict, turn.quote)
         else:
             receipt.grounded = bool(turn.drafts)
+        receipts_mod.append(self.paths.receipts, receipt)
+        return turn
+
+    def save_text(self, title: str, body: str) -> TurnResult:
+        """Save a report the agent wrote in its reply, with the same approval and the same tool.
+
+        No model runs here. The receipt has step "draft-save" and zero model calls, so the
+        record shows that the starter, not an agent tool call, did this write.
+        """
+        receipt = Receipt(command="explain", step="draft-save", profile=self.profile, model=self.model, outcome="ok")
+        turn = TurnResult(receipt=receipt)
+        log = ToolLog()
+        started = time.monotonic()
+        facts = environment_facts(self.error_text, self.profile, self.model)
+        tools = {tool.__name__: tool for tool in build_tools(self.source, self.paths.drafts, self.notes, log, facts)}
+        args = {"title": title, "body": body}
+        decision = bool(self.approve("save_report_draft", dict(args)))
+        receipt.approvals.append({"tool": "save_report_draft", "approved": decision, "approval_id": "starter"})
+        if decision:
+            tools["save_report_draft"](**args)
+        else:
+            turn.declined = True
+        receipt.wall_seconds = round(time.monotonic() - started, 1)
+        receipt.tools_used = log.calls
+        receipt.tool_calls = len(log.calls)
+        turn.drafts = list(log.saved_drafts)
+        receipt.grounded = bool(turn.drafts)
         receipts_mod.append(self.paths.receipts, receipt)
         return turn
 
@@ -478,22 +549,43 @@ def explain_error(
                     break
                 progress(f"{why}; retrying in a fresh session")
 
-            # Step 3, draft turn, when nothing matched or the only match is a weak guess:
+            # Step 3, draft turn, when nothing matched or the match is not confirmed:
             # same session, one write tool.
             if wants_draft(outcome.verdict, outcome.evidence):
                 progress("no confirmed match; the agent drafts a report, and you approve the write")
-                draft = turns.run(
-                    runtime,
-                    step="draft",
-                    attempt=1,
-                    instructions=DRAFT_INSTRUCTIONS,
-                    message=build_draft_message(error_text, outcome.verdict.summary),
-                    tool_names=["save_report_draft"],
-                    session_id=session,
-                )
-                outcome.receipts.append(draft.receipt)
-                outcome.drafted = True
-                outcome.drafts = draft.drafts
-                outcome.declined = draft.declined
+                # After an unconfirmed match the check turn's summary describes that other
+                # issue, not this error, so it stays out of the report.
+                summary = "" if outcome.verdict.known else outcome.verdict.summary
+                message = build_draft_message(error_text, summary)
+                replies: list[str] = []
+                for attempt in (1, 2):
+                    draft = turns.run(
+                        runtime,
+                        step="draft",
+                        attempt=attempt,
+                        instructions=DRAFT_INSTRUCTIONS,
+                        message=message,
+                        tool_names=["save_report_draft"],
+                        session_id=session,
+                    )
+                    outcome.receipts.append(draft.receipt)
+                    outcome.drafted = True
+                    outcome.drafts, outcome.declined = draft.drafts, draft.declined
+                    replies.append(draft.reply)
+                    # A small model sometimes writes the report as text instead of calling the
+                    # tool. One nudge in the same session, where its text is still in context.
+                    if draft.drafts or draft.declined or draft.receipt.outcome != "ok" or attempt == 2:
+                        break
+                    progress("the agent wrote the report as text; asking it once to call save_report_draft")
+                    message = DRAFT_NUDGE
+                outcome.draft_reply = "\n\n".join(reply for reply in replies if reply)
+                if not outcome.drafts and not outcome.declined:
+                    report = next((found for reply in reversed(replies) if (found := report_from_text(reply))), None)
+                    if report is not None:
+                        progress("the agent wrote the report in its reply; you approve saving that text")
+                        saved = turns.save_text(*report)
+                        outcome.receipts.append(saved.receipt)
+                        outcome.drafts, outcome.declined = saved.drafts, saved.declined
+                        outcome.saved_from_text = bool(saved.drafts)
         outcome.notes.extend(source.notes)
     return outcome

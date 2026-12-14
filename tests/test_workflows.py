@@ -226,6 +226,7 @@ class ScriptedRuntime:
     def __init__(self, script):
         self.script = list(script)
         self.agents: list[dict] = []
+        self.messages: list[str] = []
 
     def __enter__(self):
         return self
@@ -240,6 +241,7 @@ class ScriptedRuntime:
 
         class Agent:
             def run_stream(self, message, on_delta, approval_callback, timeout_seconds):
+                runtime.messages.append(message)
                 play = runtime.script.pop(0)
                 text = play(tools, on_delta, approval_callback)
                 return SimpleNamespace(
@@ -351,9 +353,11 @@ def test_a_weak_guess_is_a_possible_match_and_still_gets_a_draft(monkeypatch, of
     script = [read_then_answer(717, guess), draft("Key-less default agent stops startup", "Summary: it fails.")]
     outcome, runtime, _ = run_scripted(monkeypatch, offline_project, script, KEYLESS_ERROR)
     assert outcome.match == "possible" and outcome.evidence == ""
-    assert any("repeats no phrase from your error" in warning for warning in outcome.warnings)
     assert outcome.drafted and len(outcome.drafts) == 1
     assert [agent["tools"] for agent in runtime.agents] == [["read_issue"], ["save_report_draft"]]
+    # The guess's summary describes #717, not this error, so the draft turn never sees it.
+    assert "The provider fails." not in runtime.messages[1]
+    assert receipts.load(offline_project.receipts)[0]["match"] == "possible"
 
 
 def test_no_match_drafts_in_the_same_session_after_approval(monkeypatch, offline_project: StarterPaths):
@@ -368,6 +372,64 @@ def test_no_match_drafts_in_the_same_session_after_approval(monkeypatch, offline
     rows = receipts.load(offline_project.receipts)
     assert [row["step"] for row in rows] == ["check", "draft"]
     assert rows[1]["approvals"][0]["approved"] is True and rows[1]["grounded"] is True
+
+
+# Seen from llama3.1:8b on Dec 14: the draft turn answered with the report as text, no tool call.
+REPORT_AS_TEXT = (
+    "Here's a draft of the bug report:\n\n**Summary**\nMissing API key for OpenAI provider on local agent.\n\n"
+    "**Steps to reproduce**\n1. Run agent 'local'.\n2. Use the OpenAI provider without an API key.\n\n"
+    "**Expected**\nThe agent asks for the key.\n\n**Actual**\n" + KEYLESS_ERROR + "\n\n"
+    "Draft title: Missing API key for OpenAI provider on local agent."
+)
+
+
+def test_report_from_text_reads_a_report_written_as_an_answer():
+    report = workflows.report_from_text(REPORT_AS_TEXT)
+    assert report is not None
+    title, body = report
+    assert title == "Missing API key for OpenAI provider on local agent"
+    assert body.startswith("**Summary**") and "Draft title" not in body and KEYLESS_ERROR in body
+    # Without a title line, the summary's first line is the title.
+    untitled = "Summary: Startup fails without a key.\nSteps to reproduce: run it.\nActual: it fails."
+    assert workflows.report_from_text(untitled) == ("Startup fails without a key", untitled)
+    # Ordinary answers are not reports.
+    assert workflows.report_from_text(NOT_KNOWN) is None
+    assert workflows.report_from_text("Draft: Key-less default agent stops startup") is None
+
+
+def test_a_report_written_as_text_gets_one_nudge(monkeypatch, offline_project: StarterPaths):
+    script = [read_then_answer(717, NOT_KNOWN), answer_only(REPORT_AS_TEXT), draft("Missing API key", "Summary: s.")]
+    outcome, runtime, lines = run_scripted(monkeypatch, offline_project, script, KEYLESS_ERROR)
+    assert len(outcome.drafts) == 1 and not outcome.saved_from_text
+    assert runtime.messages[2] == workflows.DRAFT_NUDGE
+    assert runtime.agents[1]["session_id"] == runtime.agents[2]["session_id"]
+    assert any("asking it once to call save_report_draft" in line for line in lines)
+    rows = receipts.load(offline_project.receipts)
+    assert [(row["step"], row["attempt"]) for row in rows] == [("check", 1), ("draft", 1), ("draft", 2)]
+
+
+def test_a_report_left_as_text_is_saved_only_after_approval(monkeypatch, offline_project: StarterPaths):
+    script = [read_then_answer(717, NOT_KNOWN), answer_only(REPORT_AS_TEXT), answer_only("I wrote the report above.")]
+    asked: list[dict] = []
+    approve = lambda name, args: asked.append(args) or True  # noqa: E731
+    outcome, _, lines = run_scripted(monkeypatch, offline_project, script, KEYLESS_ERROR, approve=approve)
+    assert outcome.saved_from_text and len(outcome.drafts) == 1
+    assert asked and asked[0]["title"] == "Missing API key for OpenAI provider on local agent"
+    text = Path(outcome.drafts[0]).read_text(encoding="utf-8")
+    assert text.startswith("# Missing API key for OpenAI provider on local agent")
+    assert "added by Cortensor Starter, not by the model" in text
+    assert any("you approve saving that text" in line for line in lines)
+    rows = receipts.load(offline_project.receipts)
+    assert [row["step"] for row in rows] == ["check", "draft", "draft", "draft-save"]
+    assert rows[3]["llm_calls"] == 0 and rows[3]["approvals"][0]["approved"] is True and rows[3]["grounded"]
+
+
+def test_a_declined_text_report_saves_nothing(monkeypatch, offline_project: StarterPaths):
+    script = [read_then_answer(717, NOT_KNOWN), answer_only(REPORT_AS_TEXT), answer_only(REPORT_AS_TEXT)]
+    outcome, _, _ = run_scripted(monkeypatch, offline_project, script, KEYLESS_ERROR, approve=lambda n, a: False)
+    assert outcome.declined and outcome.drafts == [] and not outcome.saved_from_text
+    assert not offline_project.drafts.exists() or not any(offline_project.drafts.iterdir())
+    assert receipts.load(offline_project.receipts)[-1]["approvals"][0]["approved"] is False
 
 
 def test_a_declined_draft_saves_nothing(monkeypatch, offline_project: StarterPaths):

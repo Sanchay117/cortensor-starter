@@ -48,12 +48,18 @@ DRAFT_INSTRUCTIONS = """\
 You write bug report drafts for OpenMinion. The developer reviews each draft and files it
 themselves; you never file anything.
 
-Call save_report_draft once, with:
+You must call save_report_draft. A report written in your reply is not saved.
+Call it once, with:
 - title: one line that names the failing behavior
 - body: four short sections, "Summary", "Steps to reproduce", "Expected" and "Actual"
 Use only facts from the error and the conversation. Do not guess versions or settings:
-the tool adds them. Then reply with one line: the draft's title.
+the tool adds them. After the call, reply with one line: the draft's title.
 """
+
+DRAFT_NUDGE = (
+    "You did not call save_report_draft, so nothing was saved. Call save_report_draft now, "
+    "with a title and the report you just wrote as the body. Do not answer in text."
+)
 
 
 def build_check_message(
@@ -81,7 +87,12 @@ def build_check_message(
 
 
 def build_draft_message(error_text: str, summary: str) -> str:
-    lines = ["No known issue matches this error, so draft a new bug report.", "", "Error:", error_text.strip()]
+    lines = [
+        "No known issue matches this error. Call the save_report_draft tool with a new bug report.",
+        "",
+        "Error:",
+        error_text.strip(),
+    ]
     if summary:
         lines += ["", f"What we know so far: {summary}"]
     return "\n".join(lines)
