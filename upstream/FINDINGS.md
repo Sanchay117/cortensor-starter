@@ -22,6 +22,13 @@ Cortensor side (for the Cortensor Discord, not the OpenMinion tracker): on Dec 1
 prompt, max_tokens 64) ended in nginx `504 Gateway Time-out` after 301.0 s, and the router's
 `/api/v1/about` reported `processed_since_start: 0`.
 
+Also Cortensor side: the Discord link on the Hackathon #5 docs page and the DoraHacks page,
+`discord.gg/cortensor`, is dead. On Dec 14 at 15:59 UTC Discord's public invite API
+(`/api/v10/invites/cortensor`) answered 404 `Unknown Invite` (code 10006), and the server's
+`vanity_url_code` is unset. The invite on cortensor.network, `discord.gg/gPHh6wtZyK`, works:
+the "Cortensor Network" server, created by the `cortensor` account, no expiry. The hackathon
+page sends entrants to Discord for Portal and Gemma 4 access, so this link is the way in.
+
 ---
 
 ## 1. Ready to file

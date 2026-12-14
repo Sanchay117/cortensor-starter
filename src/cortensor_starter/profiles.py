@@ -29,6 +29,9 @@ PORTAL_DEFAULT_MODEL = "oss-20b"
 ROUTER_DEFAULT_MODEL = "gpt-oss-20b"
 LOCAL_TIMEOUT_SECONDS = 300  # CPU models need far more than the 60 s default (#898)
 PORTAL_TIMEOUT_SECONDS = 480  # OpenMinion's documented Portal default
+# The invite on cortensor.network. discord.gg/cortensor, which the Hackathon #5 docs and
+# DoraHacks page link, returned "Unknown Invite" from Discord's API on 2026-12-14.
+CORTENSOR_DISCORD = "https://discord.gg/gPHh6wtZyK"
 
 
 @dataclass
@@ -63,7 +66,7 @@ def describe_profiles(env: dict[str, str], local_model: str | None) -> dict[str,
             "openai",
             env.get("STARTER_PORTAL_MODEL", "").strip() or PORTAL_DEFAULT_MODEL,
             ready=bool(portal_key),
-            needs="" if portal_key else "CORTENSOR_API_KEY (ask in the Cortensor Discord)",
+            needs="" if portal_key else f"CORTENSOR_API_KEY (ask in the Cortensor Discord, {CORTENSOR_DISCORD})",
         ),
         "router": Profile(
             "router",
