@@ -75,7 +75,7 @@ def build_check_message(
         lines += ["", "Cortensor notes that may apply:"]
         lines += [f"- {note['title']}: {note['detail']}" for note in notes]
     # The format goes in the message, not only the instructions: OpenMinion's closure judge
-    # writes the final answer from the user's goal, and must keep the shape it asks for.
+    # writes the final answer and is told to keep any format the user's request asks for.
     lines += ["", ANSWER_FORMAT]
     return "\n".join(lines)
 

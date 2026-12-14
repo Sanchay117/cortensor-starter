@@ -190,6 +190,9 @@ class IssueSource:
         self.snapshot = load_snapshot(data_dir)
         self.last_source = "snapshot" if mode == "offline" else "live"
         self.notes: list[str] = []
+        # Search results carry each issue's full body, so reading a candidate needs no
+        # second request. Unauthenticated, GitHub allows only 60 of those an hour.
+        self._from_search: dict[int, IssueDetail] = {}
 
     def search(self, query: str, limit: int = 5) -> list[IssueHit]:
         if self.mode == "live":
@@ -204,6 +207,9 @@ class IssueSource:
         return self.snapshot.search(query, limit)
 
     def get(self, number: int) -> IssueDetail | None:
+        if self.mode == "live" and number in self._from_search:
+            self.last_source = "live"
+            return self._from_search[number]
         if self.mode == "live":
             try:
                 response = self.client.get(f"{API}/repos/{REPO}/issues/{number}", headers=_headers())
@@ -266,6 +272,17 @@ class IssueSource:
                 )
                 for item in items
             ]
+            for item in items:
+                if isinstance(item.get("body"), str):
+                    self._from_search[int(item["number"])] = IssueDetail(
+                        number=int(item["number"]),
+                        title=str(item.get("title", "")),
+                        state=str(item.get("state", "")),
+                        url=str(item.get("html_url", "")),
+                        labels=_label_names(item.get("labels", [])),
+                        body=item["body"],
+                        source="live",
+                    )
             if hits or width == 1:
                 break
         return hits[:limit]

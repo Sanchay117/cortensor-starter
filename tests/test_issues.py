@@ -66,6 +66,27 @@ def test_live_failure_falls_back_to_snapshot():
     assert source.notes and "snapshot" in source.notes[0]
 
 
+def test_reading_a_search_hit_needs_no_second_request():
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path == "/search/issues":
+            return httpx.Response(
+                200,
+                json={"items": [{"number": 603, "title": "session ownership", "state": "open",
+                                 "html_url": "https://github.com/openminion/openminion/issues/603",
+                                 "labels": [], "body": "ValueError: Session 'cli-run' belongs to target"}]},
+            )
+        return httpx.Response(403, json={"message": "API rate limit exceeded"})
+
+    source = IssueSource(_mock_client(handler), DATA, mode="live")
+    source.search(SESSION_ERROR)
+    detail = source.get(603)
+    assert detail is not None and detail.source == "live" and "belongs to target" in detail.body
+    assert requests == ["/search/issues"]  # the read came from the search response
+
+
 def test_read_issue_from_snapshot_in_offline_mode():
     source = IssueSource(_mock_client(lambda r: httpx.Response(500)), DATA, mode="offline")
     detail = source.get(603)
