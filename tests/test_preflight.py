@@ -36,6 +36,7 @@ def network(overrides: dict[str, Callable[[httpx.Request], httpx.Response]] | No
     routes: dict[str, Callable[[httpx.Request], httpx.Response]] = {
         "/api/tags": lambda r: httpx.Response(200, json={"models": [{"name": "llama3.1:8b"}]}),
         "/api/show": lambda r: httpx.Response(200, json={"capabilities": ["completion", "tools"]}),
+        "/api/ps": lambda r: httpx.Response(200, json={"models": []}),
         "/public/stats/summary": lambda r: httpx.Response(200, json=STATUS),
         "/api/v1/about": lambda r: httpx.Response(200, json=ABOUT),
         "/rate_limit": lambda r: httpx.Response(200, json={"resources": {"search": {"remaining": 9, "limit": 10}}}),
@@ -77,6 +78,33 @@ def test_healthy_machine_has_nothing_to_fix(project: StarterPaths):
     assert results["Ollama"].status == OK
     assert results["Local model"].status == OK
     assert not [check for check in results.values() if check.status == FAIL]
+
+
+def test_a_model_on_ollamas_default_window_gets_a_warning(project: StarterPaths):
+    write_config(project)
+    ctx = ctx_for(project, client=network())  # /api/show has no num_ctx, as a plain pull does
+    preflight.check_ollama(ctx)
+    preflight.check_local_model(ctx)
+    check = preflight.check_context_window(ctx)
+    assert check.status == WARN
+    assert "4,366 to 4,468 tokens" in check.detail
+    assert "llama3.1:8b-ctx8k" in check.fix and "OLLAMA_CONTEXT_LENGTH=8192" in check.fix
+
+
+def test_a_model_with_an_8k_window_passes(project: StarterPaths):
+    write_config(project, model="llama3.1:8b-ctx8k")
+    show = {"capabilities": ["completion", "tools"], "parameters": "num_ctx                        8192\nstop \"<|eot_id|>\""}
+    client = network(
+        {
+            "/api/tags": lambda r: httpx.Response(200, json={"models": [{"name": "llama3.1:8b-ctx8k"}]}),
+            "/api/show": lambda r: httpx.Response(200, json=show),
+        }
+    )
+    ctx = ctx_for(project, client=client)
+    preflight.check_ollama(ctx)
+    preflight.check_local_model(ctx)
+    check = preflight.check_context_window(ctx)
+    assert check.status == OK and "8,192-token window" in check.detail
 
 
 def test_configured_model_that_is_not_pulled_fails_with_the_pull_command(project: StarterPaths):

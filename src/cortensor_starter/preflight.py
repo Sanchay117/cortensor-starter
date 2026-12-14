@@ -194,6 +194,42 @@ def check_local_model(ctx: DoctorContext) -> Check:
     return Check("Local model", OK, detail)
 
 
+def check_context_window(ctx: DoctorContext) -> Check:
+    model = str(ctx.notes.get("local_model", "") or "")
+    if ctx.client is None or not model:
+        return Check("Ollama context window", INFO, "skipped (no local model checked)")
+    try:
+        window = ollama.model_num_ctx(ctx.client, model)
+    except httpx.HTTPError:
+        return Check("Ollama context window", INFO, f"could not read `{model}`'s settings")
+    if window is None:
+        try:  # a loaded model shows the window the server gave it, OLLAMA_CONTEXT_LENGTH included
+            window = ollama.loaded_context_length(ctx.client, model)
+        except httpx.HTTPError:
+            window = None
+    if window and window >= ollama.STARTER_NUM_CTX:
+        return Check("Ollama context window", OK, f"`{model}` runs with a {window:,}-token window")
+    shown = (
+        f"a {window:,}-token window"
+        if window
+        else f"Ollama's default window ({ollama.OLLAMA_DEFAULT_NUM_CTX:,} tokens unless the server sets OLLAMA_CONTEXT_LENGTH)"
+    )
+    variant = ollama.context_variant_name(model)
+    return Check(
+        "Ollama context window",
+        WARN,
+        (
+            f"`{model}` gets {shown}. OpenMinion {OPENMINION_PIN} never sets Ollama's num_ctx, and its act calls "
+            "measured 4,366 to 4,468 tokens, so Ollama drops the earliest messages, your request included, "
+            "without an error"
+        ),
+        fix=(
+            f"`starter init` creates and uses `{variant}` (same weights, no download), or set "
+            f"OLLAMA_CONTEXT_LENGTH={ollama.STARTER_NUM_CTX} for the Ollama server and restart it."
+        ),
+    )
+
+
 def _calls_per_turn(ctx: DoctorContext) -> tuple[float, str]:
     receipts = ctx.paths.receipts
     calls: list[int] = []
@@ -336,6 +372,7 @@ CHECKS: list[Callable[[DoctorContext], Check]] = [
     check_proxy_env,
     check_ollama,
     check_local_model,
+    check_context_window,
     check_portal_key,
     check_portal_health,
     check_router,

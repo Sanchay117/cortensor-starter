@@ -47,21 +47,48 @@ def _load_dotenv(paths: StarterPaths) -> None:
 # ---------------------------------------------------------------- init
 
 
+def _with_starter_window(client: httpx.Client, model: str, tags: list[str]) -> tuple[str, str]:
+    """The model to run, with a window big enough for OpenMinion's prompts, and a note."""
+    try:
+        current = ollama.model_num_ctx(client, model)
+    except httpx.HTTPError:
+        return model, ""
+    if current and current >= ollama.STARTER_NUM_CTX:
+        return model, ""
+    variant = ollama.context_variant_name(model)
+    if variant in tags:
+        return variant, f"Using `{variant}` ({ollama.STARTER_NUM_CTX:,}-token window; `starter doctor` says why)."
+    try:
+        ollama.create_context_variant(client, model)
+    except httpx.HTTPError as exc:
+        return model, f"Could not create `{variant}` ({type(exc).__name__}); `starter doctor` shows the manual fix."
+    return variant, (
+        f"Created `{variant}`: the same weights as `{model}` with a {ollama.STARTER_NUM_CTX:,}-token window "
+        f"(no download; `ollama rm {variant}` removes it). OpenMinion never sets Ollama's window, and "
+        f"Ollama's default {ollama.OLLAMA_DEFAULT_NUM_CTX:,} tokens drops the start of OpenMinion's longer prompts."
+    )
+
+
 def cmd_init(args: argparse.Namespace, paths: StarterPaths) -> int:
     from .net import make_client
     from .profiles import describe_profiles, write_config
 
-    tags: list[str] = []
+    local_model = args.model
+    window_note = ""
     if not args.offline:
         try:
             with make_client(timeout=5.0) as client:
                 tags = ollama.list_models(client)
+                local_model = local_model or ollama.pick_model(tags)
+                if local_model and local_model in tags and not args.keep_window:
+                    local_model, window_note = _with_starter_window(client, local_model, tags)
         except httpx.HTTPError:
             _say("Ollama is not reachable, so the `local` profile is off for now (see `starter doctor`).")
-    local_model = args.model or ollama.pick_model(tags)
     profiles = describe_profiles(dict(os.environ), local_model)
     config = write_config(paths, profiles, dict(os.environ), force=args.force)
     _say(f"Wrote {config.relative_to(paths.root)} (OpenMinion {OPENMINION_PIN}, in-process, no daemon).")
+    if window_note:
+        _say(window_note)
     _say()
     for profile in profiles.values():
         state = "ready" if profile.ready else "off"
@@ -354,6 +381,11 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--force", action="store_true", help="rebuild the config from `openminion config init`")
     init.add_argument("--model", help="local Ollama model to use (default: best pulled tool-calling model)")
     init.add_argument("--offline", action="store_true", help="do not contact Ollama")
+    init.add_argument(
+        "--keep-window",
+        action="store_true",
+        help=f"run the local model as is, with Ollama's default window, not a {ollama.STARTER_NUM_CTX:,}-token variant",
+    )
     init.set_defaults(func=cmd_init)
 
     doctor = sub.add_parser("doctor", help="check the first-run traps, with fixes")
