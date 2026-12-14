@@ -22,7 +22,9 @@ class Receipt:
     command: str
     profile: str
     model: str
-    outcome: str  # ok, provider_error, timeout, invalid_output, error
+    outcome: str  # ok, turn_failed, provider_error, timeout, error
+    step: str = ""  # explain: "check" (read and judge) or "draft" (write a report)
+    attempt: int = 1
     ts: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
     provider: str = ""
     run_id: str = ""
@@ -38,6 +40,8 @@ class Receipt:
     duration_ms: int = 0
     wall_seconds: float = 0.0
     structured_output: str = "n/a"  # valid, invalid, n/a
+    grounded: bool = False  # the answer only names issues the tools returned
+    match: str = ""  # check turns: strong, possible or none (see workflows.match_strength)
     approvals: list[dict[str, Any]] = field(default_factory=list)
     tools_used: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
@@ -111,9 +115,11 @@ def purposes_text(calls_by_purpose: dict[str, int]) -> str:
 def render(record: dict[str, Any]) -> str:
     """Two or three readable lines for one receipt."""
     seconds = record.get("wall_seconds") or (record.get("duration_ms", 0) / 1000)
+    step = f"/{record['step']}" if record.get("step") else ""
+    attempt = f" (attempt {record['attempt']})" if int(record.get("attempt", 1) or 1) > 1 else ""
     head = (
-        f"{record.get('ts', '')}  {record.get('profile', '')}/{record.get('model', '')}  "
-        f"{record.get('outcome', '')}  {seconds:.1f} s"
+        f"{record.get('ts', '')}  {record.get('command', '')}{step}{attempt}  "
+        f"{record.get('profile', '')}/{record.get('model', '')}  {record.get('outcome', '')}  {seconds:.1f} s"
     )
     calls = record.get("llm_calls", 0)
     body = (

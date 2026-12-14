@@ -1,86 +1,352 @@
 """The example agent's one workflow: explain an error.
 
-Paste an error. The agent searches OpenMinion's public tracker, reads the closest
-issue, and answers with the known issue and its workaround. When nothing matches it
-drafts a bug report in the shape the maintainer triages, and saves it only after you
-approve. Every run leaves a receipt. If the model run fails (Portal often does), you
-still get the closest known issues from a plain search, so the command stays useful.
+Paste an error. The starter searches OpenMinion's public tracker first (no model,
+about a second), so you see the closest issues at once. Then two agent turns:
+
+1. Check: the agent reads the best match with `read_issue`, decides whether it is the
+   same problem, and answers in six labeled lines with the issue and its workaround.
+   An answer given without reading any issue, or a turn OpenMinion stops without an
+   answer, is retried once in a fresh session.
+2. Draft, only when nothing matched: the same session continues with one tool,
+   `save_report_draft`. OpenMinion's action policy sends that write to your approval
+   callback first, so nothing is saved unless you say yes.
+
+The code checks the answer against what the tools actually returned, and every turn
+leaves a receipt.
 """
 
 from __future__ import annotations
 
-import json
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Callable
-
-from pydantic import ValidationError
 
 from . import receipts as receipts_mod
 from .issues import IssueHit, IssueSource
 from .net import make_client
 from .paths import StarterPaths, use_project_home
 from .profiles import configured_model
-from .prompts import EXPLAIN_INSTRUCTIONS, Verdict
+from .prompts import (
+    CHECK_INSTRUCTIONS,
+    DRAFT_INSTRUCTIONS,
+    Verdict,
+    build_check_message,
+    build_draft_message,
+    parse_verdict,
+)
 from .receipts import Receipt
 from .runtime import StarterRuntime
-from .tools import ToolLog, build_tools, load_cortensor_notes
+from .tools import ToolLog, build_tools, environment_facts, load_cortensor_notes, match_notes
+
+__all__ = ["explain_error", "parse_verdict", "ExplainOutcome"]
 
 Approver = Callable[[str, dict[str, Any]], bool]
+CandidateHook = Callable[[list[IssueHit], str], None]
+ProgressHook = Callable[[float, str], None]
 
-# Whole-turn budget per profile. One tool turn makes about 8 model calls on 0.1.26.
+# Whole-turn budget per profile. One tool turn makes 8 to 15 model calls on 0.1.26.
 TURN_TIMEOUT_SECONDS = {"offline": 60, "local": 900, "portal": 2400, "router": 2400}
 
 
 @dataclass
-class ExplainOutcome:
+class TurnResult:
     receipt: Receipt
-    verdict: Verdict | None = None
     reply: str = ""
-    fallback_hits: list[IssueHit] = field(default_factory=list)
-    fallback_source: str = ""
+    verdict: Verdict | None = None
+    declined: bool = False
+    warnings: list[str] = field(default_factory=list)
+    drafts: list[str] = field(default_factory=list)
+    read_any: bool = False
+    quote: str = ""  # a phrase from the error that the named issue repeats
+
+
+@dataclass
+class ExplainOutcome:
+    receipt: Receipt  # the check turn that gave the answer
+    receipts: list[Receipt] = field(default_factory=list)  # every turn, in order
+    candidates: list[IssueHit] = field(default_factory=list)
+    candidate_source: str = ""
+    verdict: Verdict | None = None
+    match: str = ""  # strong, possible, none ("" without a verdict)
+    evidence: str = ""  # a phrase from the error that the named issue repeats
+    reply: str = ""
+    drafted: bool = False  # a draft turn ran
+    declined: bool = False  # the developer declined the draft write
+    warnings: list[str] = field(default_factory=list)
     drafts: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
 
-_NAME_PREFIX = re.compile(r"^\s*[A-Za-z0-9_.\-]{1,40}:\s+")
-
-
 def strip_agent_prefix(text: str, agent_name: str) -> str:
-    """Drop a leading "<agent>: " that some providers add (openminion#1022)."""
+    """Drop a leading "<agent>: " that OpenMinion adds to some replies (openminion#1022)."""
     stripped = text.lstrip()
     if stripped.lower().startswith(f"{agent_name.lower()}:"):
         return stripped[len(agent_name) + 1 :].lstrip()
     return text
 
 
-def parse_verdict(text: str) -> Verdict | None:
-    """Validate the reply as a Verdict, accepting prose around one JSON object."""
-    decoder = json.JSONDecoder()
-    candidates = [text.strip()]
-    for start, char in enumerate(text):
-        if char == "{":
-            try:
-                value, end = decoder.raw_decode(text[start:])
-            except json.JSONDecodeError:
-                continue
-            if isinstance(value, dict):
-                candidates.append(text[start : start + end])
-                break
-    for candidate in candidates:
-        try:
-            return Verdict.model_validate_json(candidate)
-        except ValidationError:
-            continue
-    return None
+_ISSUE_REF = re.compile(r"#(\d{2,5})\b")
+DECLINED_REPLY = "Confirmation denied"
+
+# OpenMinion ends some turns with its own stop message instead of an answer, for example
+# "[act] closure judgment unavailable; turn marked unverified and stopped." (openminion#1021)
+# or "[act] repeated identical tool calls detected without reaching a final answer."
+_RUNTIME_STOP = re.compile(r"^\s*\[(act|plan|judge|brain)[^\]]*\]\s")
 
 
-def _error_text(exc: BaseException) -> tuple[str, str]:
+def is_runtime_stop(reply: str) -> bool:
+    return bool(_RUNTIME_STOP.match(reply))
+
+
+def mentioned_issues(text: str) -> list[int]:
+    """Issue numbers written as #123 in a free-text answer."""
+    return sorted({int(number) for number in _ISSUE_REF.findall(text)})
+
+
+def evidence_numbers(candidates: list[IssueHit], log: ToolLog) -> set[int]:
+    """Issue numbers the agent was actually shown: the candidates and tool results."""
+    numbers = {hit.number for hit in candidates}
+    for call in log.calls:
+        numbers.update(int(n) for n in call.get("hits", []) or [])
+        if call.get("tool") == "read_issue" and call.get("found"):
+            numbers.add(int(call["number"]))
+    return numbers
+
+
+def check_numbers(numbers: list[int], candidates: list[IssueHit], log: ToolLog) -> list[str]:
+    """Warnings for issue numbers that no search or read returned."""
+    seen = evidence_numbers(candidates, log)
+    return [
+        f"The agent named #{number}, which no search or read returned. Treat it as unverified."
+        for number in numbers
+        if number not in seen
+    ]
+
+
+def check_verdict(verdict: Verdict, candidates: list[IssueHit], log: ToolLog) -> list[str]:
+    """Warnings when the answer is not backed by what the tools returned."""
+    warnings = check_numbers([verdict.issue] if verdict.issue is not None else [], candidates, log)
+    read = {int(call["number"]) for call in log.calls if call.get("tool") == "read_issue" and call.get("found")}
+    if verdict.known and verdict.issue is not None and verdict.issue not in read:
+        warnings.append(f"The agent did not read #{verdict.issue} before naming it; open the link to confirm.")
+    if not read and candidates:
+        warnings.append("The agent answered without reading any issue, so this is its guess, not a lookup.")
+    return warnings
+
+
+_WORD = re.compile(r"[a-z0-9_]+(?:[-./][a-z0-9_]+)*")
+_FILLER = {
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "has", "have", "in", "is",
+    "it", "its", "not", "of", "on", "or", "that", "the", "this", "to", "was", "were", "with",
+}
+
+
+def quoted_phrase(error_text: str, issue_text: str, min_words: int = 3) -> str:
+    """The longest run of words from the error that the issue text repeats, or "".
+
+    A run counts only with at least two words that are not filler ("belongs to target"
+    counts, "is not a" does not). This is the code's own evidence for a match, independent
+    of what the model concluded.
+    """
+    error_words = _WORD.findall(error_text.lower())[:400]
+    issue_words = _WORD.findall(issue_text.lower())[:6000]
+    best_len, best_end = 0, 0
+    previous = [0] * (len(issue_words) + 1)
+    for i, word in enumerate(error_words, start=1):
+        current = [0] * (len(issue_words) + 1)
+        for j, other in enumerate(issue_words, start=1):
+            if word == other:
+                current[j] = previous[j - 1] + 1
+                run = error_words[i - current[j] : i]
+                if current[j] > best_len and sum(w not in _FILLER for w in run) >= 2:
+                    best_len, best_end = current[j], i
+        previous = current
+    if best_len < min_words:
+        return ""
+    return " ".join(error_words[best_end - best_len : best_end])
+
+
+def match_strength(verdict: Verdict | None, quote: str) -> str:
+    """"strong", "possible", "none", or "" without a verdict.
+
+    Strong needs both: the agent says known with medium or high confidence, and the issue
+    repeats a phrase from the error. Anything else the agent calls known is "possible".
+    """
+    if verdict is None:
+        return ""
+    if not verdict.known:
+        return "none"
+    return "strong" if quote and verdict.confidence != "low" else "possible"
+
+
+def wants_draft(verdict: Verdict | None, quote: str) -> bool:
+    """Draft a report when nothing matched, or when the only match is a weak guess."""
+    strength = match_strength(verdict, quote)
+    return strength == "none" or (strength == "possible" and verdict is not None and verdict.confidence == "low" and not quote)
+
+
+def describe_event(event: Any) -> str | None:
+    """One short line for a run_stream progress event, or None to skip it."""
+    if isinstance(event, dict):
+        name = str(event.get("tool_name", "") or "tool")
+        if event.get("kind") == "tool_started":
+            args = event.get("args") or {}
+            shown = ", ".join(f"{key}={str(value)[:40]!r}" for key, value in args.items() if key != "body")
+            return f"calls {name}({shown})"
+        if event.get("kind") == "tool_completed":
+            return f"{name} returned"
+        return None
+    label = str(getattr(event, "label", "") or "").strip()
+    return label or None
+
+
+_SPACES = re.compile(r"\s+")
+
+
+def _error_text(exc: BaseException) -> str:
     code = str(getattr(exc, "code", "") or type(exc).__name__)
-    message = str(getattr(exc, "message", "") or exc)
-    return code, message[:400]
+    message = _SPACES.sub(" ", str(getattr(exc, "message", "") or exc)).strip()
+    return f"{code}: {message[:400]}"
+
+
+def _new_session() -> str:
+    return f"explain-{uuid.uuid4().hex[:12]}"
+
+
+def retry_reason(turn: TurnResult, candidates: list[IssueHit]) -> str:
+    """Why a check turn deserves one more try, or "" when it does not.
+
+    Provider errors and timeouts are not retried: the receipt says what failed, and a
+    second request to a route that just failed rarely helps.
+    """
+    if turn.receipt.outcome == "turn_failed":
+        return "OpenMinion stopped the turn without an answer"
+    if turn.receipt.outcome != "ok":
+        return ""
+    if candidates and not turn.read_any and not turn.drafts and not turn.declined:
+        return "the agent answered without reading an issue"
+    return ""
+
+
+@dataclass
+class _Turns:
+    """Runs agent turns that share one runtime, issue source and approval callback."""
+
+    paths: StarterPaths
+    profile: str
+    model: str
+    source: IssueSource
+    notes: list[dict[str, Any]]
+    approve: Approver
+    progress: Callable[[str], None]
+    error_text: str
+    candidates: list[IssueHit]
+    provider_error: type[BaseException]
+    timeout_error: type[BaseException]
+
+    def run(
+        self,
+        runtime: StarterRuntime,
+        *,
+        step: str,
+        attempt: int,
+        instructions: str,
+        message: str,
+        tool_names: list[str],
+        session_id: str,
+    ) -> TurnResult:
+        receipt = Receipt(
+            command="explain", step=step, attempt=attempt, profile=self.profile, model=self.model, outcome="error"
+        )
+        turn = TurnResult(receipt=receipt)
+        log = ToolLog()
+        started = time.monotonic()
+        failed_phase = [False]
+
+        def approval_callback(tool_name: str, args: dict[str, Any], approval_id: str) -> bool:
+            decision = bool(self.approve(tool_name, dict(args)))
+            receipt.approvals.append({"tool": tool_name, "approved": decision, "approval_id": approval_id})
+            return decision
+
+        def on_delta(event: Any) -> None:
+            if str(getattr(event, "status_key", "") or "") == "error":  # the "Turn failed." phase
+                failed_phase[0] = True
+            line = describe_event(event)
+            if line:
+                self.progress(line)
+
+        facts = environment_facts(self.error_text, self.profile, self.model)
+        by_name = {tool.__name__: tool for tool in build_tools(self.source, self.paths.drafts, self.notes, log, facts)}
+        result: Any = None
+        try:
+            agent = runtime.agent(
+                instructions=instructions,
+                agent_id=self.profile,
+                tools=[by_name[name] for name in tool_names],
+                # No forced_tools: Ollama does not enforce it (openminion#724), and forced
+                # runs answered in prose. The candidate list in the message grounds the read.
+                session_id=session_id,
+            )
+            result = agent.run_stream(
+                message,
+                on_delta=on_delta,
+                approval_callback=approval_callback,
+                timeout_seconds=TURN_TIMEOUT_SECONDS.get(self.profile, 900),
+            )
+        except self.provider_error as exc:
+            receipt.outcome = "provider_error"
+            receipt.error = _error_text(exc)
+        except self.timeout_error as exc:
+            receipt.outcome = "timeout"
+            receipt.error = _error_text(exc)
+        except Exception as exc:  # noqa: BLE001 - every failure gets a receipt
+            receipt.outcome = "error"
+            receipt.error = _error_text(exc)
+
+        if result is not None:
+            receipts_mod.from_result(receipt, result)
+            reply = strip_agent_prefix(str(result.text or ""), self.profile)
+            state = str(getattr(result, "run_state", "") or "completed")
+            receipt.outcome = "ok" if state == "completed" else state
+            verdict = parse_verdict(reply) if step == "check" else None
+            if is_runtime_stop(reply) or (failed_phase[0] and verdict is None):
+                receipt.outcome = "turn_failed"
+                receipt.error = _SPACES.sub(" ", reply)[:300]
+            elif reply.startswith(DECLINED_REPLY):
+                turn.reply = reply
+                turn.declined = True
+            else:
+                turn.reply = reply
+                turn.verdict = verdict
+                if step == "check":
+                    receipt.structured_output = "valid" if verdict else "invalid"
+                    turn.warnings = (
+                        check_verdict(verdict, self.candidates, log)
+                        if verdict is not None
+                        else check_numbers(mentioned_issues(reply), self.candidates, log)
+                    )
+                    if verdict is not None and verdict.issue in log.issue_texts:
+                        turn.quote = quoted_phrase(self.error_text, log.issue_texts[verdict.issue])
+                        if verdict.known and not turn.quote:
+                            turn.warnings.append(
+                                f"#{verdict.issue} repeats no phrase from your error, so this match rests on "
+                                "the model's judgment alone. Compare before you rely on it."
+                            )
+
+        receipt.wall_seconds = round(time.monotonic() - started, 1)
+        receipt.tools_used = log.calls
+        turn.read_any = any(call.get("tool") == "read_issue" and call.get("found") for call in log.calls)
+        turn.drafts = list(log.saved_drafts)
+        if step == "check":
+            receipt.grounded = bool(turn.reply) and turn.read_any and not turn.warnings
+            receipt.match = match_strength(turn.verdict, turn.quote)
+        else:
+            receipt.grounded = bool(turn.drafts)
+        receipts_mod.append(self.paths.receipts, receipt)
+        return turn
 
 
 def explain_error(
@@ -91,70 +357,112 @@ def explain_error(
     approve: Approver,
     issue_mode: str = "live",
     session_id: str | None = None,
+    on_candidates: CandidateHook | None = None,
+    on_progress: ProgressHook | None = None,
+    retries: int = 1,
 ) -> ExplainOutcome:
+    """Explain one error: search in code, then a check turn and, if nothing matched, a draft turn."""
     use_project_home(paths)
     from openminion import ProviderError, TurnTimeoutError
 
     model = configured_model(paths, profile)
-    receipt = Receipt(command="explain", profile=profile, model=model, outcome="error")
-    outcome = ExplainOutcome(receipt=receipt)
-    log = ToolLog()
     started = time.monotonic()
+    last_line = [""]
 
-    def approval_callback(tool_name: str, args: dict[str, Any], approval_id: str) -> bool:
-        decision = bool(approve(tool_name, dict(args)))
-        receipt.approvals.append({"tool": tool_name, "approved": decision, "approval_id": approval_id})
-        return decision
+    def progress(line: str) -> None:
+        if on_progress is not None and line != last_line[0]:
+            last_line[0] = line
+            on_progress(time.monotonic() - started, line)
 
+    outcome = ExplainOutcome(
+        receipt=Receipt(command="explain", step="check", profile=profile, model=model, outcome="error")
+    )
     with make_client(timeout=15.0) as client:
         source = IssueSource(client, paths.data, mode=issue_mode)
-        tools = build_tools(source, paths.drafts, load_cortensor_notes(paths.data), log)
-        result: Any = None
+        notes = load_cortensor_notes(paths.data)
+
+        # Step 1, no model: the closest issues, shown at once.
+        outcome.candidates = source.search(error_text, limit=5)
+        outcome.candidate_source = source.last_source
+        if on_candidates is not None:
+            on_candidates(outcome.candidates, outcome.candidate_source)
+
+        label = "live GitHub search" if outcome.candidate_source == "live" else "bundled snapshot"
+        message = build_check_message(
+            error_text,
+            outcome.candidates,
+            label,
+            datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            match_notes(notes, error_text),
+        )
+        # With candidates in the message a small model does best with one tool to read
+        # them. Searching is only offered when the code search found nothing.
+        check_tools = ["read_issue"] if outcome.candidates else ["search_known_issues", "read_issue"]
+        turns = _Turns(
+            paths=paths,
+            profile=profile,
+            model=model,
+            source=source,
+            notes=notes,
+            approve=approve,
+            progress=progress,
+            error_text=error_text,
+            candidates=outcome.candidates,
+            provider_error=ProviderError,
+            timeout_error=TurnTimeoutError,
+        )
         try:
-            with StarterRuntime(paths) as runtime:
-                agent = runtime.agent(
-                    instructions=EXPLAIN_INSTRUCTIONS,
-                    agent_id=profile,
-                    tools=tools,
-                    # Small local models often answer from memory instead of looking.
-                    # Forcing the search first grounds every answer in the tracker.
-                    forced_tools=["search_known_issues"],
-                    session_id=session_id or f"explain-{uuid.uuid4().hex[:12]}",
-                )
-                result = agent.run(
-                    error_text,
-                    approval_callback=approval_callback,
-                    timeout_seconds=TURN_TIMEOUT_SECONDS.get(profile, 900),
-                )
-        except ProviderError as exc:
-            receipt.outcome = "provider_error"
-            code, message = _error_text(exc)
-            receipt.error = f"{code}: {message}"
-        except TurnTimeoutError as exc:
-            receipt.outcome = "timeout"
-            receipt.error = f"turn timed out: {exc}"[:400]
-        except Exception as exc:  # noqa: BLE001 - every failure gets a receipt
-            receipt.outcome = "error"
-            code, message = _error_text(exc)
-            receipt.error = f"{code}: {message}"
+            runtime = StarterRuntime(paths)
+        except Exception as exc:  # noqa: BLE001 - a runtime that cannot start still gets a receipt
+            outcome.receipt.outcome = "provider_error" if isinstance(exc, ProviderError) else "error"
+            outcome.receipt.error = _error_text(exc)
+            outcome.receipt.wall_seconds = round(time.monotonic() - started, 1)
+            receipts_mod.append(paths.receipts, outcome.receipt)
+            outcome.receipts.append(outcome.receipt)
+            outcome.notes.extend(source.notes)
+            return outcome
 
-        if result is not None:
-            receipts_mod.from_result(receipt, result)
-            outcome.reply = strip_agent_prefix(str(result.text or ""), profile)
-            verdict = parse_verdict(outcome.reply)
-            outcome.verdict = verdict
-            receipt.structured_output = "valid" if verdict else "invalid"
-            state = str(getattr(result, "run_state", "") or "completed")
-            receipt.outcome = "ok" if state == "completed" else state
+        with runtime:
+            # Step 2, check turn: read the best match and explain it.
+            session = session_id or _new_session()
+            for attempt in range(1, retries + 2):
+                if attempt > 1:
+                    session = _new_session()
+                check = turns.run(
+                    runtime,
+                    step="check",
+                    attempt=attempt,
+                    instructions=CHECK_INSTRUCTIONS,
+                    message=message,
+                    tool_names=check_tools,
+                    session_id=session,
+                )
+                outcome.receipts.append(check.receipt)
+                outcome.receipt = check.receipt
+                outcome.reply, outcome.verdict, outcome.warnings = check.reply, check.verdict, check.warnings
+                outcome.evidence = check.quote
+                outcome.match = match_strength(check.verdict, check.quote)
+                why = retry_reason(check, outcome.candidates)
+                if not why or attempt > retries:
+                    break
+                progress(f"{why}; retrying in a fresh session")
 
-        if outcome.verdict is None:
-            # The model failed or answered off-format: show the plain search anyway.
-            outcome.fallback_hits = source.search(error_text, limit=5)
-            outcome.fallback_source = source.last_source
+            # Step 3, draft turn, when nothing matched or the only match is a weak guess:
+            # same session, one write tool.
+            if wants_draft(outcome.verdict, outcome.evidence):
+                progress("no confirmed match; the agent drafts a report, and you approve the write")
+                draft = turns.run(
+                    runtime,
+                    step="draft",
+                    attempt=1,
+                    instructions=DRAFT_INSTRUCTIONS,
+                    message=build_draft_message(error_text, outcome.verdict.summary),
+                    tool_names=["save_report_draft"],
+                    session_id=session,
+                )
+                outcome.receipts.append(draft.receipt)
+                outcome.drafted = True
+                outcome.drafts = draft.drafts
+                outcome.declined = draft.declined
         outcome.notes.extend(source.notes)
-
-    receipt.wall_seconds = round(time.monotonic() - started, 1)
-    receipt.tools_used = log.calls
-    outcome.drafts = list(log.saved_drafts)
-    receipts_mod.append(paths.receipts, receipt)
     return outcome

@@ -65,6 +65,33 @@ class IssueDetail:
         )
 
 
+_ERRORISH = re.compile(
+    r"(Error|Exception|Traceback|Warning)\b|\b(error|fails?|failed|failure|refused|denied|missing|"
+    r"not found|timed out|invalid|belongs to)\b",
+    re.IGNORECASE,
+)
+
+
+def error_lines(body: str, limit: int = 1200) -> str:
+    """Lines of an issue that read like error output, for the snapshot.
+
+    The snapshot keeps only the first 600 characters of each body, and reports usually
+    quote the error further down. These lines let offline search and the evidence check
+    see the quoted error without bundling whole reports.
+    """
+    kept: list[str] = []
+    total = 0
+    for raw in body.splitlines():
+        line = raw.strip().strip("`").strip()
+        if not 12 <= len(line) <= 300 or not _ERRORISH.search(line) or line in kept:
+            continue
+        if total + len(line) > limit:
+            break
+        kept.append(line)
+        total += len(line) + 1
+    return "\n".join(kept)
+
+
 def keywords(text: str, limit: int = 8) -> list[str]:
     """Pull search terms out of an error message: identifiers and rare words first."""
     seen: list[str] = []
@@ -94,7 +121,10 @@ class IssueIndex:
 
     @staticmethod
     def _tokens(issue: dict) -> list[str]:
-        text = f"{issue.get('title', '')} {issue.get('title', '')} {issue.get('body', '')}"
+        text = (
+            f"{issue.get('title', '')} {issue.get('title', '')} {issue.get('body', '')} "
+            f"{issue.get('error_lines', '')}"
+        )
         return [token.strip(".-_").lower() for token in _TOKEN.findall(text)]
 
     def search(self, query: str, limit: int = 5) -> list[IssueHit]:
@@ -197,13 +227,16 @@ class IssueSource:
         if issue is None:
             return None
         self.last_source = "snapshot"
+        body = str(issue.get("body", ""))
+        if issue.get("error_lines"):
+            body += f"\n\n[Error lines from the full report]\n{issue['error_lines']}"
         return IssueDetail(
             number=int(issue["number"]),
             title=str(issue.get("title", "")),
             state=str(issue.get("state", "")),
             url=str(issue.get("url", "")),
             labels=[str(label) for label in issue.get("labels", [])],
-            body=str(issue.get("body", "")),
+            body=body,
             source="snapshot",
         )
 

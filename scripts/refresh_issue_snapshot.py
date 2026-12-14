@@ -2,8 +2,9 @@
 
 Usage: uv run python scripts/refresh_issue_snapshot.py
 Uses GITHUB_TOKEN when set (unauthenticated: 60 requests an hour is plenty).
-Keeps only what search needs: number, title, state, labels, dates, link and the
-first 600 characters of the issue body.
+Keeps only what search needs: number, title, state, labels, dates, link, the
+first 600 characters of the issue body, and the lines of the full body that read
+like error output (up to 1,200 characters).
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+
+from cortensor_starter.issues import error_lines
 
 REPO = "openminion/openminion"
 OUT = Path(__file__).resolve().parents[1] / "src" / "cortensor_starter" / "data" / "openminion_issues.json"
@@ -59,6 +62,7 @@ def main() -> int:
                         "updated": item.get("updated_at", ""),
                         "url": item.get("html_url", ""),
                         "body": (item.get("body") or "")[:BODY_CHARS],
+                        "error_lines": error_lines(item.get("body") or ""),
                     }
                 print(f"{direction} page {page}: {len(items)} items, {len(by_number)} issues so far", file=sys.stderr)
                 if met_other_half:
@@ -69,7 +73,10 @@ def main() -> int:
         "repo": REPO,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "count": len(issues),
-        "note": "Public issue metadata and the first 600 characters of each body, for offline search.",
+        "note": (
+            "Public issue metadata, the first 600 characters of each body and its error-looking "
+            "lines, for offline search and the evidence check."
+        ),
         "issues": issues,
     }
     OUT.write_text(json.dumps(payload, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")

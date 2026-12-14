@@ -1,33 +1,90 @@
-"""Instructions and the typed reply for the known-issue agent."""
+"""Instructions, messages and the typed answer for the known-issue agent.
+
+The answer is six labeled lines, not JSON, on purpose. On OpenMinion 0.1.26 every
+provider except Cortensor Portal decodes JSON-looking strings inside tool arguments,
+including the closure judge's final answer, and the turn then ends with "closure
+judgment unavailable" (openminion#1087; repros/repro_6_json_final_answer.py).
+"""
 
 from __future__ import annotations
 
-from typing import Literal
+import json
+import re
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-EXPLAIN_INSTRUCTIONS = """\
-You help a developer who hit an error while building an agent with OpenMinion or Cortensor.
+from .issues import IssueHit
 
-Steps:
-1. Call search_known_issues once with the most specific part of the error
-   (an exception name, a quoted message, a config key or a command).
-2. If one result looks like the same problem, call read_issue on that number to
-   confirm it and find the workaround. Read at most two issues.
-3. Reply with one JSON object and nothing else:
-   {"known": true or false,
-    "issue": the matching issue number or null,
-    "confidence": "high", "medium" or "low",
-    "summary": "one sentence: what is going wrong",
-    "workaround": "one or two sentences, or an empty string if none is recorded",
-    "next_step": "one sentence: what the developer should do now"}
+CHECK_INSTRUCTIONS = """\
+You help a developer who hit an error while building with OpenMinion or Cortensor.
+The message has their error and the closest issues from OpenMinion's public tracker.
+
+You must call read_issue before you answer. An answer without reading an issue is rejected.
+1. Call read_issue on the candidate most likely to be the same problem.
+   If the message lists no candidates, call search_known_issues once, then read_issue.
+2. Decide whether that issue is the same problem as the error. If it is not, you may read
+   one more candidate.
+3. Answer in the six-line format at the end of the message, and nothing else.
 
 Rules:
-- Never invent issue numbers. Only use numbers that a tool returned.
-- If nothing matches, set "known" to false and call save_report_draft with a short
-  bug report (Version, Environment, Steps to reproduce, Expected, Actual, Evidence)
-  before you reply. The developer reviews and files it; you never file anything.
+- "Known: yes" only when the issue shows the same error message or clearly the same cause.
+  Sharing a word such as "provider" or "session" is not enough: then answer "Known: no".
+- Read at most two issues, and never repeat a tool call with the same arguments.
+- Only use issue numbers that appear in the message or in your tool results.
+- Copy the workaround from the issue text. Never invent one.
 """
+
+ANSWER_FORMAT = """\
+Answer with exactly these six lines, all of them, and nothing else:
+Known: yes or no
+Issue: #number, or none
+Confidence: high, medium or low
+Summary: one sentence on what is going wrong
+Workaround: the workaround written in the issue, or none
+Next step: one sentence on what the developer should do now"""
+
+DRAFT_INSTRUCTIONS = """\
+You write bug report drafts for OpenMinion. The developer reviews each draft and files it
+themselves; you never file anything.
+
+Call save_report_draft once, with:
+- title: one line that names the failing behavior
+- body: four short sections, "Summary", "Steps to reproduce", "Expected" and "Actual"
+Use only facts from the error and the conversation. Do not guess versions or settings:
+the tool adds them. Then reply with one line: the draft's title.
+"""
+
+
+def build_check_message(
+    error_text: str,
+    candidates: list[IssueHit],
+    source_label: str,
+    retrieved_at: str,
+    notes: list[dict[str, Any]],
+) -> str:
+    lines = ["Error:", error_text.strip(), ""]
+    if candidates:
+        lines.append(f"Closest issues from OpenMinion's tracker ({source_label}, retrieved {retrieved_at}):")
+        for hit in candidates:
+            labels = f" [{', '.join(hit.labels[:4])}]" if hit.labels else ""
+            lines.append(f"- #{hit.number} ({hit.state}) {hit.title}{labels}")
+    else:
+        lines.append(f"No issue in OpenMinion's tracker matched the error words ({source_label}).")
+    if notes:
+        lines += ["", "Cortensor notes that may apply:"]
+        lines += [f"- {note['title']}: {note['detail']}" for note in notes]
+    # The format goes in the message, not only the instructions: OpenMinion's closure judge
+    # writes the final answer from the user's goal, and must keep the shape it asks for.
+    lines += ["", ANSWER_FORMAT]
+    return "\n".join(lines)
+
+
+def build_draft_message(error_text: str, summary: str) -> str:
+    lines = ["No known issue matches this error, so draft a new bug report.", "", "Error:", error_text.strip()]
+    if summary:
+        lines += ["", f"What we know so far: {summary}"]
+    return "\n".join(lines)
 
 
 class Verdict(BaseModel):
@@ -39,3 +96,80 @@ class Verdict(BaseModel):
     summary: str = ""
     workaround: str = ""
     next_step: str = Field(default="", description="What the developer should do now")
+
+
+_LABEL = re.compile(
+    r"^[\s>*_\-•]*(known|issue|confidence|summary|workaround|next[ _]step)[\s*_]*:[\s*_]*(.*)$",
+    re.IGNORECASE,
+)
+_NUMBER = re.compile(r"#?\s*(\d{2,5})\b")
+_EMPTY = {"", "none", "n/a", "na", "-", "null", "no workaround", "none in the issue", "not given"}
+
+
+def _clean(value: str) -> str:
+    value = value.strip().strip("*_").strip()
+    return "" if value.lower().rstrip(".") in _EMPTY else value
+
+
+def _labeled_fields(text: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    current = ""
+    for line in text.splitlines():
+        match = _LABEL.match(line)
+        if match:
+            current = match.group(1).lower().replace(" ", "_")
+            fields[current] = match.group(2).strip()
+        elif current and line.strip():
+            fields[current] = f"{fields[current]} {line.strip()}".strip()
+    return fields
+
+
+_YES_NO = re.compile(r"^(yes|no|true|false)\b(?!\s*(or|/)\s)")
+
+
+def _from_fields(fields: dict[str, Any]) -> Verdict | None:
+    if "known" not in fields:
+        return None
+    known_raw = str(fields.get("known", "")).strip().strip("*_").strip().lower()
+    answer = _YES_NO.match(known_raw)
+    if answer is None:  # not an answer, for example the template echoed back ("yes or no")
+        return None
+    known = answer.group(1) in {"yes", "true"}
+    issue_raw = fields.get("issue")
+    issue: int | None = None
+    if isinstance(issue_raw, int):
+        issue = issue_raw
+    elif issue_raw is not None:
+        found = _NUMBER.search(str(issue_raw))
+        issue = int(found.group(1)) if found else None
+    confidence = str(fields.get("confidence", "low")).strip().lower().split(" ")[0].strip(".,")
+    if confidence not in {"high", "medium", "low"}:
+        confidence = "low"
+    return Verdict(
+        known=known,
+        issue=issue,
+        confidence=confidence,
+        summary=_clean(str(fields.get("summary", "") or "")),
+        workaround=_clean(str(fields.get("workaround", "") or "")),
+        next_step=_clean(str(fields.get("next_step", "") or "")),
+    )
+
+
+def parse_verdict(text: str) -> Verdict | None:
+    """Read the six labeled lines; accept one JSON object too (some models send JSON anyway)."""
+    verdict = _from_fields(_labeled_fields(text))
+    if verdict is not None:
+        return verdict
+    decoder = json.JSONDecoder()
+    for start, char in enumerate(text):
+        if char != "{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(text[start:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            if isinstance(value.get("known"), bool):
+                value["known"] = "yes" if value["known"] else "no"
+            return _from_fields({str(k).lower(): v for k, v in value.items()})
+    return None

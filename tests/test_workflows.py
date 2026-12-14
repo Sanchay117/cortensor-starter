@@ -1,17 +1,93 @@
-"""The explain workflow: reply parsing, and the full wiring on the echo provider (no model)."""
+"""The explain workflow: answer parsing, the checks, and the turn flow (no model).
+
+The flow tests run the real workflow code against a scripted stand-in for OpenMinion's
+runtime, so they cover the order of turns, retries, approvals and receipts in a second.
+The echo test runs the real OpenMinion runtime on its echo provider.
+"""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from cortensor_starter import receipts
+from cortensor_starter import receipts, workflows
+from cortensor_starter.issues import IssueDetail, IssueHit, error_lines
 from cortensor_starter.paths import StarterPaths
 from cortensor_starter.profiles import describe_profiles, write_config
-from cortensor_starter.workflows import explain_error, parse_verdict, strip_agent_prefix
+from cortensor_starter.prompts import Verdict
+from cortensor_starter.tools import ToolLog
+from cortensor_starter.workflows import (
+    TurnResult,
+    check_numbers,
+    check_verdict,
+    describe_event,
+    explain_error,
+    is_runtime_stop,
+    match_strength,
+    mentioned_issues,
+    parse_verdict,
+    quoted_phrase,
+    retry_reason,
+    strip_agent_prefix,
+    wants_draft,
+)
 
 SESSION_ERROR = "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user'"
+KEYLESS_ERROR = "RuntimeError: OpenAI provider selected but API key is missing (running agent 'local')"
+
+# Stand-ins for two real issues: #603 quotes the session error; #717 is about rate limits.
+ISSUE_603 = IssueDetail(
+    603,
+    "cli/daemon: in-process runs fail with a session-ownership ValueError after any daemon-routed turn",
+    "open",
+    "https://github.com/openminion/openminion/issues/603",
+    ["bug"],
+    "Every later in-process run fails:\n\nValueError: Session 'cli-run' belongs to target 'api-user', "
+    "not 'cli-user'\n\nWorkaround: start a new session id.",
+    "snapshot",
+)
+ISSUE_717 = IssueDetail(
+    717,
+    "Provider retry ignores Retry-After on 429, so a per-minute rate limit always ends the turn",
+    "open",
+    "https://github.com/openminion/openminion/issues/717",
+    ["bug"],
+    "The provider retries a 429 at once instead of waiting for Retry-After.",
+    "snapshot",
+)
+
+
+def test_quoted_phrase_finds_the_error_inside_an_issue():
+    assert quoted_phrase(SESSION_ERROR, ISSUE_603.body) == "valueerror session cli-run belongs to target api-user not cli-user"
+    assert quoted_phrase(KEYLESS_ERROR, ISSUE_717.title + "\n" + ISSUE_717.body) == ""
+    # Filler runs do not count as evidence.
+    assert quoted_phrase("it is not a bug", "this is not a problem") == ""
+
+
+def test_match_strength_and_draft_rule():
+    strong = Verdict(known=True, issue=603, confidence="high")
+    weak = Verdict(known=True, issue=717, confidence="low")
+    unsure = Verdict(known=True, issue=717, confidence="high")
+    nothing = Verdict(known=False, confidence="medium")
+    assert match_strength(strong, "belongs to target") == "strong"
+    assert match_strength(strong, "") == "possible"
+    assert match_strength(weak, "belongs to target") == "possible"
+    assert match_strength(nothing, "") == "none"
+    assert match_strength(None, "") == ""
+    assert not wants_draft(strong, "belongs to target")
+    assert wants_draft(nothing, "")
+    assert wants_draft(weak, "")  # a low-confidence guess with no shared wording
+    assert not wants_draft(unsure, "")  # the developer decides; the CLI shows it as a possible match
+
+
+def test_error_lines_keep_the_quoted_error():
+    body = "## Summary\nSomething odd.\n\n```\nTraceback (most recent call last):\n  ...\nValueError: Session 'x' belongs to target 'y'\n```\n"
+    lines = error_lines(body)
+    assert "ValueError: Session 'x' belongs to target 'y'" in lines
+    assert "Something odd." not in lines
 
 
 def test_strip_agent_prefix_only_drops_the_agent_name():
@@ -19,15 +95,172 @@ def test_strip_agent_prefix_only_drops_the_agent_name():
     assert strip_agent_prefix("Note: keep this", "local") == "Note: keep this"
 
 
-def test_parse_verdict_accepts_prose_around_the_json():
+def test_parse_verdict_reads_the_six_labeled_lines():
+    text = (
+        "**Known:** yes\n"
+        "**Issue:** #603\n"
+        "Confidence: High\n"
+        "Summary: A daemon-routed turn left the session owned by api-user.\n"
+        "Workaround: run `openminion run --reset-session`, or start a new session id\n"
+        "  before the in-process run.\n"
+        "Next step: Reset the session and rerun."
+    )
+    verdict = parse_verdict(text)
+    assert verdict is not None
+    assert verdict.known and verdict.issue == 603 and verdict.confidence == "high"
+    assert verdict.workaround.endswith("before the in-process run.")
+    assert verdict.next_step == "Reset the session and rerun."
+
+
+def test_parse_verdict_treats_none_as_empty():
+    verdict = parse_verdict("Known: no\nIssue: none\nConfidence: low\nSummary: s\nWorkaround: none\nNext step: n")
+    assert verdict is not None and not verdict.known and verdict.issue is None and verdict.workaround == ""
+
+
+def test_parse_verdict_still_accepts_json():
     text = 'Here is my answer:\n{"known": true, "issue": 603, "confidence": "high", "summary": "s"}\nThanks.'
     verdict = parse_verdict(text)
     assert verdict is not None and verdict.issue == 603 and verdict.known
 
 
 def test_parse_verdict_rejects_non_answers():
+    from cortensor_starter.prompts import ANSWER_FORMAT
+
     assert parse_verdict("I couldn't provide a grounded current general answer.") is None
     assert parse_verdict('{"issue": 603}') is None  # "known" is required
+    assert parse_verdict("Summary: something\nIssue: #603") is None
+    assert parse_verdict(ANSWER_FORMAT) is None  # the template echoed back is not an answer
+    assert parse_verdict("Known: maybe\nIssue: #603") is None
+
+
+def test_runtime_stop_messages_are_not_answers():
+    assert is_runtime_stop("[act] closure judgment unavailable; turn marked unverified and stopped.")
+    assert is_runtime_stop("[act] repeated identical tool calls detected without reaching a final answer.")
+    assert not is_runtime_stop("Known: yes\nIssue: #603")
+
+
+def test_progress_events_become_short_lines():
+    phase = SimpleNamespace(label="Executing step...", status_key="executing")
+    assert describe_event(phase) == "Executing step..."
+    started = {"kind": "tool_started", "tool_name": "read_issue", "args": {"number": 603}}
+    assert describe_event(started) == "calls read_issue(number='603')"
+    draft = {"kind": "tool_started", "tool_name": "save_report_draft", "args": {"title": "t", "body": "long"}}
+    assert "body" not in describe_event(draft)
+    assert describe_event({"kind": "tool_completed", "tool_name": "read_issue"}) == "read_issue returned"
+    assert describe_event({"kind": "other"}) is None
+
+
+def test_free_text_answers_are_checked_too():
+    candidates = [IssueHit(603, "session ownership", "open", "u")]
+    assert mentioned_issues("Looks like #603, not #42 or issue 7.") == [42, 603]
+    warnings = check_numbers(mentioned_issues("Same as #603 and #4242."), candidates, ToolLog())
+    assert len(warnings) == 1 and "#4242" in warnings[0]
+
+
+def test_an_issue_number_no_tool_returned_is_flagged():
+    candidates = [IssueHit(603, "session ownership", "open", "u")]
+    log = ToolLog()
+    log.add("read_issue", number=603, found=True, source="live")
+    assert check_verdict(Verdict(known=True, issue=603, confidence="high"), candidates, log) == []
+
+    invented = check_verdict(Verdict(known=True, issue=999, confidence="high"), candidates, log)
+    assert invented and "unverified" in invented[0]
+
+    unread = check_verdict(Verdict(known=True, issue=603), candidates, ToolLog())
+    assert unread and "did not read #603" in unread[0]
+
+    guessed = check_verdict(Verdict(known=False), candidates, ToolLog())
+    assert guessed and "without reading any issue" in guessed[0]
+
+    searched = ToolLog()
+    searched.add("search_known_issues", query="q", hits=[777], source="live")
+    searched.add("read_issue", number=777, found=True, source="live")
+    assert check_verdict(Verdict(known=True, issue=777), candidates, searched) == []
+
+
+def test_retry_rule():
+    candidates = [IssueHit(603, "session ownership", "open", "u")]
+
+    def turn(outcome: str, read_any: bool) -> TurnResult:
+        return TurnResult(receipt=receipts.Receipt("explain", "local", "m", outcome), read_any=read_any)
+
+    assert "stopped the turn" in retry_reason(turn("turn_failed", False), candidates)
+    assert "without reading" in retry_reason(turn("ok", False), candidates)
+    assert retry_reason(turn("ok", True), candidates) == ""
+    assert retry_reason(turn("provider_error", False), candidates) == ""  # not retried
+    assert retry_reason(turn("ok", False), []) == ""  # nothing to read
+
+
+# ------------------------------------------------------------------ flow, scripted runtime
+
+
+class ScriptedRuntime:
+    """Stands in for StarterRuntime: each run_stream call plays the next scripted turn."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.agents: list[dict] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def agent(self, **kwargs):
+        tools = {tool.__name__: tool for tool in kwargs["tools"]}
+        self.agents.append({"tools": sorted(tools), "session_id": kwargs["session_id"]})
+        runtime = self
+
+        class Agent:
+            def run_stream(self, message, on_delta, approval_callback, timeout_seconds):
+                play = runtime.script.pop(0)
+                text = play(tools, on_delta, approval_callback)
+                return SimpleNamespace(
+                    text=text,
+                    run_state="completed",
+                    run_id="run-test",
+                    session_id=kwargs["session_id"],
+                    stats={"llm_calls": 3, "tool_calls": 1, "input_tokens": 1000, "output_tokens": 50},
+                    metadata={"provider": "scripted", "llm_call_counts_by_purpose": {"act": 2, "judge": 1}},
+                )
+
+        return Agent()
+
+
+def read_then_answer(number: int, answer: str):
+    def play(tools, on_delta, approval_callback):
+        on_delta({"kind": "tool_started", "tool_name": "read_issue", "args": {"number": number}})
+        tools["read_issue"](number)
+        on_delta({"kind": "tool_completed", "tool_name": "read_issue"})
+        return answer
+
+    return play
+
+
+def answer_only(answer: str):
+    return lambda tools, on_delta, approval_callback: answer
+
+
+def draft(title: str, body: str):
+    def play(tools, on_delta, approval_callback):
+        if not approval_callback("save_report_draft", {"title": title, "body": body}, "approval-1"):
+            return "Confirmation denied. The action was not run."
+        tools["save_report_draft"](title=title, body=body)
+        return f"Draft: {title}"
+
+    return play
+
+
+NOT_KNOWN = (
+    "Known: no\nIssue: none\nConfidence: medium\n"
+    "Summary: A key-less default agent stops the runtime from starting.\nWorkaround: none\n"
+    "Next step: File a report."
+)
+KNOWN_603 = (
+    "Known: yes\nIssue: #603\nConfidence: high\nSummary: A daemon-routed turn owns the session.\n"
+    "Workaround: start a new session id.\nNext step: Rerun with a new session."
+)
 
 
 @pytest.fixture
@@ -36,28 +269,130 @@ def offline_project(project: StarterPaths) -> StarterPaths:
     return project
 
 
+class FakeIssues:
+    """Stands in for IssueSource so the flow tests do not depend on the bundled snapshot."""
+
+    details = {603: ISSUE_603, 717: ISSUE_717}
+
+    def __init__(self, client, data_dir, mode="live"):
+        self.last_source = "snapshot"
+        self.notes: list[str] = []
+
+    def search(self, query: str, limit: int = 5) -> list[IssueHit]:
+        number = 603 if "Session" in query else 717
+        detail = self.details[number]
+        return [IssueHit(detail.number, detail.title, detail.state, detail.url, detail.labels)]
+
+    def get(self, number: int):
+        return self.details.get(number)
+
+
+def run_scripted(monkeypatch, paths: StarterPaths, script, error: str, approve=lambda name, args: True):
+    runtime = ScriptedRuntime(script)
+    monkeypatch.setattr(workflows, "StarterRuntime", lambda _paths: runtime)
+    monkeypatch.setattr(workflows, "IssueSource", FakeIssues)
+    lines: list[str] = []
+    outcome = explain_error(
+        error,
+        paths=paths,
+        profile="offline",
+        approve=approve,
+        issue_mode="offline",
+        on_progress=lambda seconds, line: lines.append(line),
+    )
+    return outcome, runtime, lines
+
+
+def test_known_error_is_one_check_turn(monkeypatch, offline_project: StarterPaths):
+    outcome, runtime, lines = run_scripted(monkeypatch, offline_project, [read_then_answer(603, KNOWN_603)], SESSION_ERROR)
+    assert outcome.verdict is not None and outcome.verdict.known and outcome.verdict.issue == 603
+    assert outcome.match == "strong" and "belongs to target" in outcome.evidence
+    assert outcome.warnings == [] and not outcome.drafted
+    assert [agent["tools"] for agent in runtime.agents] == [["read_issue"]]
+    rows = receipts.load(offline_project.receipts)
+    assert [(row["step"], row["attempt"], row["grounded"], row["match"]) for row in rows] == [
+        ("check", 1, True, "strong")
+    ]
+    assert rows[0]["calls_by_purpose"] == {"act": 2, "judge": 1}
+    assert "calls read_issue(number='603')" in lines
+
+
+def test_a_weak_guess_is_a_possible_match_and_still_gets_a_draft(monkeypatch, offline_project: StarterPaths):
+    guess = (
+        "Known: yes\nIssue: #717\nConfidence: low\nSummary: The provider fails.\nWorkaround: none\n"
+        "Next step: Read #717."
+    )
+    script = [read_then_answer(717, guess), draft("Key-less default agent stops startup", "Summary: it fails.")]
+    outcome, runtime, _ = run_scripted(monkeypatch, offline_project, script, KEYLESS_ERROR)
+    assert outcome.match == "possible" and outcome.evidence == ""
+    assert any("repeats no phrase from your error" in warning for warning in outcome.warnings)
+    assert outcome.drafted and len(outcome.drafts) == 1
+    assert [agent["tools"] for agent in runtime.agents] == [["read_issue"], ["save_report_draft"]]
+
+
+def test_no_match_drafts_in_the_same_session_after_approval(monkeypatch, offline_project: StarterPaths):
+    script = [read_then_answer(717, NOT_KNOWN), draft("Key-less default agent stops startup", "Summary: it fails.")]
+    outcome, runtime, _ = run_scripted(monkeypatch, offline_project, script, KEYLESS_ERROR)
+    assert outcome.verdict is not None and not outcome.verdict.known
+    assert outcome.drafted and len(outcome.drafts) == 1 and not outcome.declined
+    assert [agent["tools"] for agent in runtime.agents] == [["read_issue"], ["save_report_draft"]]
+    assert runtime.agents[0]["session_id"] == runtime.agents[1]["session_id"]
+    text = Path(outcome.drafts[0]).read_text(encoding="utf-8")
+    assert "added by Cortensor Starter, not by the model" in text and KEYLESS_ERROR in text
+    rows = receipts.load(offline_project.receipts)
+    assert [row["step"] for row in rows] == ["check", "draft"]
+    assert rows[1]["approvals"][0]["approved"] is True and rows[1]["grounded"] is True
+
+
+def test_a_declined_draft_saves_nothing(monkeypatch, offline_project: StarterPaths):
+    script = [read_then_answer(717, NOT_KNOWN), draft("t", "b")]
+    outcome, _, _ = run_scripted(monkeypatch, offline_project, script, KEYLESS_ERROR, approve=lambda n, a: False)
+    assert outcome.declined and outcome.drafts == []
+    assert not (offline_project.drafts).exists() or not any(offline_project.drafts.iterdir())
+
+
+def test_an_unread_answer_is_retried_once_in_a_fresh_session(monkeypatch, offline_project: StarterPaths):
+    script = [answer_only(KNOWN_603), read_then_answer(603, KNOWN_603)]
+    outcome, runtime, lines = run_scripted(monkeypatch, offline_project, script, SESSION_ERROR)
+    assert outcome.receipt.attempt == 2 and outcome.warnings == []
+    assert runtime.agents[0]["session_id"] != runtime.agents[1]["session_id"]
+    assert any("answered without reading an issue; retrying" in line for line in lines)
+    rows = receipts.load(offline_project.receipts)
+    assert [(row["attempt"], row["grounded"]) for row in rows] == [(1, False), (2, True)]
+
+
+def test_a_runtime_stop_is_not_shown_as_an_answer(monkeypatch, offline_project: StarterPaths):
+    stop = "[act] closure judgment unavailable; turn marked unverified and stopped."
+    script = [read_then_answer(603, stop), read_then_answer(603, stop)]
+    outcome, _, _ = run_scripted(monkeypatch, offline_project, script, SESSION_ERROR)
+    assert outcome.verdict is None and outcome.reply == ""
+    assert outcome.receipt.outcome == "turn_failed" and "closure judgment" in outcome.receipt.error
+    assert len(receipts.load(offline_project.receipts)) == 2
+
+
+# ------------------------------------------------------------------ real runtime, echo provider
+
+
 def test_explain_runs_end_to_end_on_the_echo_provider(offline_project: StarterPaths):
-    approvals: list[str] = []
-
-    def approve(tool_name: str, args: dict) -> bool:
-        approvals.append(tool_name)
-        return False
-
+    shown: list[int] = []
     outcome = explain_error(
         SESSION_ERROR,
         paths=offline_project,
         profile="offline",
-        approve=approve,
+        approve=lambda name, args: False,
         issue_mode="offline",
+        on_candidates=lambda hits, source: shown.extend(hit.number for hit in hits),
+        retries=0,
     )
-    # Echo cannot answer in the agreed format, so the plain search still helps.
-    assert outcome.verdict is None
-    assert 603 in [hit.number for hit in outcome.fallback_hits]
-    assert outcome.fallback_source == "snapshot"
+    # The search runs before any model and is shown at once.
+    assert 603 in shown
+    assert outcome.candidate_source == "snapshot"
+    # Echo cannot answer in the agreed format; the candidates still stand.
+    assert outcome.verdict is None and not outcome.drafted
     # Every run leaves a receipt, even one that produced nothing useful.
     rows = receipts.load(offline_project.receipts)
     assert len(rows) == 1
-    assert rows[0]["profile"] == "offline" and rows[0]["command"] == "explain"
+    assert rows[0]["profile"] == "offline" and rows[0]["command"] == "explain" and rows[0]["step"] == "check"
     assert rows[0]["structured_output"] in {"invalid", "n/a"}
     assert json.dumps(rows[0])  # serializable
     assert not outcome.drafts  # nothing is written without approval

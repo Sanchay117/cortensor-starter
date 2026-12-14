@@ -117,6 +117,14 @@ def cmd_doctor(args: argparse.Namespace, paths: StarterPaths) -> int:
 def _cli_approver(assume_yes: bool):
     def approve(tool_name: str, tool_args: dict[str, Any]) -> bool:
         _say()
+        if tool_name == "save_report_draft" and not (
+            str(tool_args.get("title", "")).strip() and str(tool_args.get("body", "")).strip()
+        ):
+            # The tool writes nothing without a title and a body, so this call cannot
+            # change anything; letting it through makes the agent send the content.
+            _say("The agent called save_report_draft with no title or body. It writes nothing like that,")
+            _say("so the call goes through and the agent is asked for the content.")
+            return True
         _say(f"The agent wants to run `{tool_name}`:")
         if tool_name == "save_report_draft":
             _say(f"title: {tool_args.get('title', '')}", indent=2)
@@ -152,7 +160,28 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
     if not paths.config.is_file():
         _say("No project config yet. Run `starter init` first.")
         return 2
-    _say(f"Asking the `{args.profile}` profile about: {error_text[:160]}")
+    _say(f"Error: {error_text[:200]}")
+    _say()
+
+    def show_candidates(hits, source: str) -> None:
+        where = "live GitHub search" if source == "live" else "bundled snapshot"
+        if hits:
+            _say(f"Closest known issues ({where}, no model yet):")
+            for hit in hits:
+                _say(hit.line(), indent=2)
+        else:
+            _say(f"No tracker issue shares this error's words ({where}).")
+        _say()
+        if args.profile == "offline":
+            _say("The `offline` profile now runs the same agent on OpenMinion's echo provider (no model; it checks the wiring):")
+        elif args.profile == "local":
+            _say("The `local` agent now reads the best match and explains it (a laptop model takes 1 to 2 minutes):")
+        else:
+            _say(f"The `{args.profile}` agent now reads the best match and explains it (about 8 model calls per turn):")
+
+    def show_progress(seconds: float, line: str) -> None:
+        print(f"  [{seconds:5.1f} s] {line}", flush=True)
+
     outcome = explain_error(
         error_text,
         paths=paths,
@@ -160,39 +189,58 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
         approve=_cli_approver(args.yes),
         issue_mode="offline" if args.offline_issues else "live",
         session_id=args.session,
+        on_candidates=show_candidates,
+        on_progress=show_progress,
+        retries=0 if args.profile == "offline" else max(0, args.retries),
     )
     _say()
     verdict = outcome.verdict
-    if verdict is not None:
+    if args.profile == "offline" and verdict is None and outcome.receipt.outcome == "ok":
+        _say("The echo provider repeated the message, so there is no verdict. The wiring works: search,")
+        _say("agent turn and receipt. For a real answer: `starter explain --profile local \"<error>\"`.")
+    elif verdict is not None:
         if verdict.known and verdict.issue:
-            _say(f"Known issue: #{verdict.issue} ({verdict.confidence} confidence)")
+            heading = "Known issue" if outcome.match == "strong" else "Possible match"
+            _say(f"{heading}: #{verdict.issue} (the agent's confidence: {verdict.confidence})")
             _say(f"https://github.com/openminion/openminion/issues/{verdict.issue}", indent=2)
+            if outcome.evidence:
+                _say(f'Evidence: the issue repeats "{outcome.evidence}" from your error.')
         else:
-            _say(f"No known issue matched ({verdict.confidence} confidence).")
+            _say(f"No known issue matched (the agent's confidence: {verdict.confidence}).")
         if verdict.summary:
             _say(f"What is going wrong: {verdict.summary}")
-        if verdict.workaround:
-            _say(f"Workaround: {verdict.workaround}")
+        if verdict.known:
+            _say(f"Workaround: {verdict.workaround or 'the issue gives none yet; follow it for updates.'}")
         if verdict.next_step:
             _say(f"Next step: {verdict.next_step}")
+    elif outcome.receipt.outcome == "turn_failed":
+        _say("OpenMinion stopped the turn without an answer:")
+        _say(outcome.receipt.error, indent=2)
+        _say("The closest issues above still stand. Small local models do this sometimes; rerun, or try a stronger model.")
+    elif outcome.reply:
+        _say("Agent's answer (free text, not the agreed format):")
+        _say(outcome.reply[:1500], indent=2)
     else:
-        if outcome.reply:
-            _say("The agent answered off-format:")
-            _say(outcome.reply[:1200], indent=2)
-        else:
-            _say(f"The model run did not finish ({outcome.receipt.outcome}).")
-        if outcome.fallback_hits:
-            _say()
-            _say(f"Closest known issues from a plain search ({outcome.fallback_source}):")
-            for hit in outcome.fallback_hits:
-                _say(hit.line(), indent=2)
-    for draft in outcome.drafts:
-        _say(f"Draft saved: {os.path.relpath(draft, paths.root)} (review it, then file it yourself)")
+        _say(f"The model run did not finish ({outcome.receipt.outcome}); the closest issues above still stand.")
+    if args.raw and outcome.reply:
+        _say()
+        _say("The agent's raw answer:")
+        _say(outcome.reply[:3000], indent=2)
+    for warning in outcome.warnings:
+        _say(f"check: {warning}")
+    if outcome.drafted:
+        for draft in outcome.drafts:
+            _say(f"Draft saved: {os.path.relpath(draft, paths.root)} (review it, then file it yourself)")
+        if outcome.declined:
+            _say("You declined the report draft, so nothing was saved.")
+        elif not outcome.drafts:
+            _say("The agent did not save a draft this time; rerun to try again.")
     for note in outcome.notes:
         _say(f"note: {note}")
     _say()
-    _say("Receipt:")
-    _say(render(json.loads(outcome.receipt.to_json())), indent=2)
+    _say("Receipts, one per agent turn (`starter receipts` shows them all):")
+    for receipt in outcome.receipts or [outcome.receipt]:
+        _say(render(json.loads(receipt.to_json())), indent=2)
     return 0 if outcome.receipt.outcome == "ok" else 1
 
 
@@ -284,6 +332,13 @@ def build_parser() -> argparse.ArgumentParser:
     explain.add_argument("--yes", action="store_true", help="approve the draft write without asking")
     explain.add_argument("--offline-issues", action="store_true", help="search the bundled issue snapshot, not GitHub")
     explain.add_argument("--session", help="OpenMinion session id to continue")
+    explain.add_argument("--raw", action="store_true", help="also print the agent's answer exactly as it came back")
+    explain.add_argument(
+        "--retries",
+        type=int,
+        default=1,
+        help="retry a check turn that read no issue or that OpenMinion stopped without an answer (default 1)",
+    )
     explain.set_defaults(func=cmd_explain)
 
     receipts = sub.add_parser("receipts", help="show what each turn cost: calls, tokens, time, ids")
