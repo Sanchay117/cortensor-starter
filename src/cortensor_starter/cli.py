@@ -261,12 +261,15 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
             else:
                 if verdict.summary:
                     _say(f"What is going wrong: {verdict.summary}")
-                if outcome.workaround_conflict:
+                if outcome.workaround_conflict and outcome.conflict_in == "workaround":
                     _say(f"Workaround the agent suggested: {verdict.workaround}")
                     _conflict_note(outcome)
                 else:
                     _say(f"Workaround: {verdict.workaround or 'the issue gives none yet; follow it for updates.'}")
-                if verdict.next_step:
+                if verdict.next_step and outcome.workaround_conflict and outcome.conflict_in == "next step":
+                    _say(f"Next step the agent suggested: {verdict.next_step}")
+                    _conflict_note(outcome)
+                elif verdict.next_step:
                     _say(f"Next step: {verdict.next_step}")
         elif verdict.known and verdict.issue:
             # The agent said known, but the code could not confirm it: a lead, not an answer.

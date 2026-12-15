@@ -73,6 +73,7 @@ class TurnResult:
     conflict_flag: str = ""  # the flag that statement is about
     conflict_issue: int = 0  # the issue that reports it failing
     working_instead: str = ""  # the same issue's statement that a sibling command works
+    conflict_in: str = ""  # which part of the answer: "workaround", "next step" or "answer"
     log: ToolLog | None = None  # what the tools saw, to seed a follow-up turn
 
 
@@ -106,6 +107,7 @@ class ExplainOutcome:
     conflict_flag: str = ""  # the flag that statement is about
     conflict_issue: int = 0  # the issue that reports it failing
     working_instead: str = ""  # the same issue's statement that a sibling command works
+    conflict_in: str = ""  # which part of the answer: "workaround", "next step" or "answer"
     reply: str = ""
     draft_reply: str = ""  # the draft turns' own replies, for --raw
     drafted: bool = False  # a draft turn ran
@@ -504,18 +506,22 @@ class _Turns:
                     elif verdict is not None and verdict.issue in log.issue_texts:
                         # The code's own evidence; match_strength turns it into strong or possible.
                         turn.quote = quoted_phrase(self.error_text, log.issue_texts[verdict.issue])
-                    # A workaround the issue itself reports failing: the parsed workaround
-                    # against the named issue, or a prose answer against every issue read.
+                    # A workaround the issue itself reports failing: the parsed workaround and
+                    # next step against the named issue, or a prose answer against every issue
+                    # read. (Dec 16: llama3.1:8b gave #603's working workaround, then a next
+                    # step with `--reset-session`, the flag #603's own table shows failing.)
                     if verdict is not None:
-                        checks = [(verdict.workaround, verdict.issue)] if verdict.workaround else []
+                        parts = (("workaround", verdict.workaround), ("next step", verdict.next_step))
+                        checks = [(text, verdict.issue, part) for part, text in parts if text]
                     else:
-                        checks = [(reply, number) for number in log.issue_texts]
-                    for text, number in checks:
+                        checks = [(reply, number, "answer") for number in log.issue_texts]
+                    for text, number, part in checks:
                         issue_text = log.issue_texts.get(number or 0, "")
                         flag, statement = contradicted_flag(text, issue_text)
                         if statement:
                             turn.conflict_flag, turn.workaround_conflict, turn.conflict_issue = flag, statement, number
                             turn.working_instead = working_instead(flag, statement, issue_text)
+                            turn.conflict_in = part
                             break
 
         receipt.wall_seconds = round(time.monotonic() - started, 1)
@@ -571,6 +577,7 @@ def _use_check(outcome: ExplainOutcome, check: TurnResult) -> None:
     outcome.evidence, outcome.recovered = check.quote, check.recovered
     outcome.workaround_conflict, outcome.conflict_flag = check.workaround_conflict, check.conflict_flag
     outcome.conflict_issue, outcome.working_instead = check.conflict_issue, check.working_instead
+    outcome.conflict_in = check.conflict_in
     outcome.match = match_strength(check.verdict, check.quote)
 
 

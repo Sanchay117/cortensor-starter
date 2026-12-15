@@ -599,6 +599,25 @@ def test_prose_that_stays_prose_is_checked_against_what_was_read(monkeypatch, of
     assert "rc=1" in outcome.workaround_conflict and "rc=0" in outcome.working_instead
 
 
+# What llama3.1:8b answered while the demo was recorded on Dec 16: #603's working workaround,
+# then a next step with the flag #603's own results table shows failing.
+DEMO_603 = (
+    "Known: yes\nIssue: #603\nConfidence: high\n"
+    "Summary: The daemon and in-process routes disagree about who owns the session id `cli-run`.\n"
+    "Workaround: Run with a different session id using `--session <new-id>`.\n"
+    "Next step: Try resetting the default session with `openminion run --reset-session`."
+)
+
+
+def test_a_next_step_the_issue_shows_failing_is_caught(monkeypatch, offline_project: StarterPaths):
+    with_table = dataclasses.replace(ISSUE_603, body=ISSUE_603.body + "\n\n" + RESULTS_603)
+    monkeypatch.setattr(FakeIssues, "details", {603: with_table, 717: ISSUE_717})
+    outcome, _, _ = run_scripted(monkeypatch, offline_project, [read_then_answer(603, DEMO_603)], SESSION_ERROR)
+    assert outcome.verdict is not None and outcome.verdict.issue == 603 and outcome.match == "strong"
+    assert (outcome.conflict_flag, outcome.conflict_issue, outcome.conflict_in) == ("--reset-session", 603, "next step")
+    assert "rc=1" in outcome.workaround_conflict and "rc=0" in outcome.working_instead
+
+
 def test_a_runtime_stop_is_not_shown_as_an_answer(monkeypatch, offline_project: StarterPaths):
     stop = "[act] closure judgment unavailable; turn marked unverified and stopped."
     script = [read_then_answer(603, stop), read_then_answer(603, stop)]
