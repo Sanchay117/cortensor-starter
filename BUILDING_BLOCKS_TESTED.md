@@ -19,7 +19,7 @@ come from those receipts and from `BUILD_LOG.md` in the parent folder.
 | `output_type` (typed output) | Tried for the `Verdict` model | Not used: a validation failure drops the run's stats and ids (#990, #1123). The starter parses the labeled lines in `result.text` into the pydantic `Verdict` itself |
 | Freshness classifier and verifier | Observed on every turn (1 `freshness_classify` call) | When the model skips tools, the answer is replaced by a refusal with malformed text (finding 7) |
 | Ollama provider | `local` profile, timeout raised to 300 s (#898) | Works, with a catch: it sends no `num_ctx` and its config cannot set one (#725, `repro_7`), so the server's 4,096-token default cut every act call (4,366 to 4,468 tokens, evaluated as 3,685 to 3,788). `starter init` runs a `num_ctx` 8192 variant of the model, and `starter doctor` warns without it |
-| OpenAI-compatible provider (Cortensor Portal) | `portal` profile written in the shape `openminion setup` uses; `starter doctor` checks the key with `GET /v1/models` | Config and key check built; not run live yet (no Portal key) |
+| OpenAI-compatible provider (Cortensor Portal) | `portal` profile written in the shape `openminion setup` uses; `starter doctor` checks the key with `GET /v1/models`; `--model` picks a Portal model per run | Run live on Dec 15 with a free key: tool calls work on `oss-20b` and `gemma4` (both read #603). No run finished: on `oss-20b` Portal answered the closure judge's forced tool call with HTTP 502 (finding 11, `repro_10`); on `gemma4` the judge passes, but Portal's router timed out at 437 s in both runs. See the Portal table below |
 | Cortensor provider (router) | `router` profile with an explicit session id; doctor warns about session 1 (#1133) | Config built; the keyless trial route is unreachable through the provider (finding 1); no own router node |
 | `openminion config init` and `setup` | `starter init` builds on `config init`, then adds agents in `setup`'s shape | Works. `setup --json` only works with `--list-providers` (finding 4) |
 
@@ -45,6 +45,21 @@ Why it matters for Cortensor: Portal completed 226 of 502 requests in the 24 hou
 0.45^8 = 0.2% of turns would finish without a failed call, and OpenMinion does not retry
 Portal calls (#888). `starter doctor` prints this with today's numbers.
 
+## Portal, live (Dec 15, free key, OpenMinion 0.1.26)
+
+| Run | Model | What happened | Time |
+|---|---|---|---|
+| One tiny request per model (07:37 UTC) | `oss-20b`, `gemma4`, `oss-120b`, `qwen` | `oss-20b` 200 in 18 s (empty text: its 16-token cap went to reasoning); `gemma4` 200 "OK" in 12 s; `oss-120b` 502 `router_error` in 2 s; `qwen` 504 `router_timeout` after 438 s | |
+| Explain #603, check turn, attempt 1 | `oss-20b` | entry 1 and act 2 calls, `read_issue(603)` worked; the closure judge got 502 "Model tool arguments do not match the advertised schema"; turn voided | 543 s |
+| Same, attempt 2 (fresh session) | `oss-20b` | same judge 502; the freshness classifier and fact extraction got 502s too | 722 s |
+| `repro_10`: the judge's own tool call, 3 tries per model | `oss-20b` / `gemma4` | `oss-20b`: two schema 502s, one `router_v4_correlation_mismatch` 502; `gemma4`: two valid verdicts (43 s, 45 s), one router timeout | 11 min in all |
+| Explain #603 with `--model gemma4` | `gemma4` | entry call 186 s, `read_issue(603)` worked; next act call: 504 "Router pool timed out." | 624 s |
+| Same, retried | `gemma4` | first call: the same 504 | 489 s |
+
+Portal's status page showed "Partial service disruption" all day (229 of 508 requests
+completed in the 24 hours to 08:20 UTC). Every failure above has a gateway request id in
+`upstream/FINDINGS.md`, finding 11.
+
 ## Not tested in this round
 MCP, A2A, skills, cron and scheduled runs, subagents and handoffs, the daemon process mode, and
-live Portal or router inference (no key, no own node).
+router inference on our own node (we run none).

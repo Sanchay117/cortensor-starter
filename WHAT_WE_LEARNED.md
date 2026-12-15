@@ -95,3 +95,13 @@ Building a starter for Cortensor builders on OpenMinion 0.1.26, Dec 14 2026.
     other requests an hour, and a day of testing used them up. Search results already carry
     each issue's full body, so the starter reads candidates from the search response at no
     extra cost, and falls back to a bundled snapshot when GitHub says no.
+
+13. **On Portal, pick the model by OpenMinion's structured calls, not by chat.** Every
+    OpenMinion turn ends with a closure judge that answers through a forced `submit_output`
+    tool. On Dec 15 Portal rejected `oss-20b`'s arguments for it with HTTP 502 in 4 of 5
+    calls, and because a 5xx is a provider error, OpenMinion skipped its own retry ladder and
+    voided the turn, though the agent had read the right issue. `gemma4` passed the same call
+    (2 of 2 that finished). A one-line chat test would have shown neither. What we added:
+    `--model` to switch Portal models per run, `repro_10` to test a model's judge calls in
+    about a minute, and a stopped turn now prints the cause OpenMinion stores but does not
+    return. (Portal keys are free and self-serve at portal.cortensor.network.)
