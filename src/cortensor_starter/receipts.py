@@ -9,6 +9,7 @@ tokens went out, how long it took, and what failed. They are appended to
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,7 @@ class Receipt:
     provider: str = ""
     run_id: str = ""
     request_id: str = ""
+    provider_request_id: str = ""  # Portal's gateway id (gw-...), the one Cortensor can trace
     session_id: str = ""
     llm_calls: int = 0
     calls_by_purpose: dict[str, int] = field(default_factory=dict)
@@ -86,6 +88,20 @@ def from_result(receipt: Receipt, result: Any) -> Receipt:
     return receipt
 
 
+_GATEWAY_ID = re.compile(r"\bgw-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
+
+
+def from_exception(receipt: Receipt, exc: BaseException) -> Receipt:
+    """Keep the ids a failed run still carries: OpenMinion's, and Portal's gateway id."""
+    details = getattr(exc, "details", None)
+    if isinstance(details, dict):
+        receipt.run_id = receipt.run_id or str(details.get("run_id", "") or "")
+        receipt.request_id = receipt.request_id or str(details.get("request_id", "") or "")
+    if match := _GATEWAY_ID.search(f"{exc} {receipt.error}"):
+        receipt.provider_request_id = match.group(0)
+    return receipt
+
+
 def append(path: Path, receipt: Receipt) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
@@ -131,6 +147,8 @@ def render(record: dict[str, Any]) -> str:
         f"{record.get('input_tokens', 0):,} tokens in, {record.get('output_tokens', 0):,} out"
     )
     ids = f"  run {record.get('run_id', '') or '-'}  request {record.get('request_id', '') or '-'}"
+    if record.get("provider_request_id"):
+        ids += f"  provider {record['provider_request_id']}"
     lines = [head, body, ids]
     if record.get("approvals"):
         decisions = ", ".join(

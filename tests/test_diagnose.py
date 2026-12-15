@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import asdict
 from pathlib import Path
 
 from cortensor_starter import diagnose
-from cortensor_starter.receipts import render
+from cortensor_starter.receipts import Receipt, from_exception, render
 
 # What OpenMinion 0.1.26 recorded for both Portal attempts on 2026-12-15.
 PORTAL_502 = (
@@ -53,6 +54,24 @@ def test_a_missing_store_or_table_gives_no_cause(tmp_path: Path):
     sqlite3.connect(empty).close()
     assert diagnose.closure_gate_errors(empty, "explain-abc", "2026-12-15") == []
     assert diagnose.closure_gate_errors(empty, "", "2026-12-15") == []
+
+
+def test_a_failed_run_keeps_its_ids_and_portals_gateway_id():
+    class FakeProviderError(Exception):
+        def __init__(self, message: str, details: dict):
+            super().__init__(message)
+            self.details = details
+
+    # What the Gemma 4 run on Portal raised on Dec 15 (OpenMinion's ids are in its log line).
+    exc = FakeProviderError(
+        "TIMEOUT: The configured model provider timed out before it could return a decision (openai timeout: "
+        "Router pool timed out.). Please retry. Provider request ID: gw-17056169-b27d-4b28-9739-b6a50dd0a9c5.",
+        {"run_id": "e83d7da5be0e4d498afb4db590188937", "request_id": "471fb7f05e654099a64da540cfb7c3f2"},
+    )
+    receipt = from_exception(Receipt(command="explain", profile="portal", model="gemma4", outcome="provider_error"), exc)
+    assert receipt.provider_request_id == "gw-17056169-b27d-4b28-9739-b6a50dd0a9c5"
+    assert (receipt.run_id, receipt.request_id) == ("e83d7da5be0e4d498afb4db590188937", "471fb7f05e654099a64da540cfb7c3f2")
+    assert "provider gw-17056169-b27d-4b28-9739-b6a50dd0a9c5" in render(asdict(receipt))
 
 
 def test_receipts_show_the_cause():

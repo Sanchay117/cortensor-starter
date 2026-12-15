@@ -455,9 +455,11 @@ class _Turns:
         except self.provider_error as exc:
             receipt.outcome = "provider_error"
             receipt.error = _error_text(exc)
+            receipts_mod.from_exception(receipt, exc)
         except self.timeout_error as exc:
             receipt.outcome = "timeout"
             receipt.error = _error_text(exc)
+            receipts_mod.from_exception(receipt, exc)
         except Exception as exc:  # noqa: BLE001 - every failure gets a receipt
             receipt.outcome = "error"
             receipt.error = _error_text(exc)
