@@ -273,6 +273,13 @@ Evidence, Dec 15 2026 (OpenMinion 0.1.26, `starter explain --profile portal`, `o
 | 07:16 to 07:25 | agent run, request `056425c9de7a49beac3d5f6df6289683` | read #603 with a working tool call; judge got the 502 after 89 s; turn voided (543 s) |
 | 07:25 to 07:37 | retry in a fresh session, request `f77698af03f74c7dbe7635b856f0e2ca` | same: judge 502 after 149 s (722 s); the freshness classifier got the same 502, and fact extraction got 502 "Model response did not contain the required tool call." |
 | 07:46 to 07:57 | `repro_10`, the judge's real tool list, 3 tries per model | `oss-20b`: 502 `model_tool_contract_violation` twice (62 s, 58 s), once 502 `router_v4_correlation_mismatch` (3 s). `gemma4`: 200 with a valid `ClosureJudgment` twice (43 s, 45 s), once 504 `router_timeout` (437 s) |
+| 07:57 to 08:07 | agent run on `gemma4` (`--model gemma4`), provider request `gw-17056169-b27d-4b28-9739-b6a50dd0a9c5` | entry call took 186 s; read #603 with a working tool call; the next act call got 504 "Router pool timed out." after 438 s, so the judge never ran (624 s) |
+| 08:07 to 08:15 | the same, retried | the first call got the same 504 (`gw-23c767bd-819f-4f24-85aa-d473fbeec972`, 489 s) |
+
+So on `gemma4` the judge passes, but every agent run on Dec 15 met Portal's router timeout
+first: of 8 `gemma4` requests that day, 5 completed and 3 hit the 437 s timeout. Portal's
+status page reported "Partial service disruption" all day (229 of 508 requests completed in
+24 h at 08:20 UTC).
 
 Gateway request ids: `gw-c60a0378-1312-451e-a9cc-85f54a73fb4f`, `gw-0816153c-11da-4c27-85f1-5ba0ee9ea954`
 (the 502s), `gw-756fff9b-40bb-4db6-ab2a-4f19956cff44`, `gw-ccac7935-d461-4f22-9a56-b8b9ca80b16f`

@@ -293,8 +293,8 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
             _say(cause, indent=2)
         if diagnose.is_portal_schema_502(cause):
             _say("Portal rejected the judge's structured answer, so OpenMinion discarded the agent's answer.")
-            _say("Every closure judge call on Portal failed this way on Dec 15 (upstream/FINDINGS.md).")
-            _say("The closest issues above still stand; use `--profile local` for an answer.")
+            _say("On Dec 15 this hit 4 of 5 judge calls on oss-20b; gemma4 passed the 2 that finished")
+            _say("(upstream/FINDINGS.md, finding 11). Try `--model gemma4`, or `--profile local`.")
         elif cause:
             _say("The closest issues above still stand; rerun, or try another profile.")
         else:
@@ -305,6 +305,9 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
         _conflict_note(outcome)
     else:
         _say(f"The model run did not finish ({outcome.receipt.outcome}); the closest issues above still stand.")
+        if "Router pool timed out" in outcome.receipt.error:
+            _say("Portal's router pool timed out (its limit is about 437 s per call). `starter doctor` shows")
+            _say("Portal's live completion rate; rerun when it recovers, or use `--profile local`.")
     if args.raw and outcome.reply:
         _say()
         _say("The agent's raw answer:")
