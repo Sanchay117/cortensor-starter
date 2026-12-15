@@ -19,7 +19,7 @@ from cortensor_starter import receipts, workflows
 from cortensor_starter.issues import IssueDetail, IssueHit, error_lines
 from cortensor_starter.paths import StarterPaths
 from cortensor_starter.profiles import describe_profiles, write_config
-from cortensor_starter.prompts import FORMAT_NUDGE, Verdict
+from cortensor_starter.prompts import FORMAT_NUDGE_LEAD, Verdict
 from cortensor_starter.tools import ToolLog
 from cortensor_starter.workflows import (
     TurnResult,
@@ -560,7 +560,7 @@ def test_a_free_text_answer_counts_only_when_evidence_confirms_it(monkeypatch, o
     script = [read_then_answer(717, unrelated), answer_only(unrelated)]
     outcome, runtime, _ = run_scripted(monkeypatch, offline_project, script, KEYLESS_ERROR)
     assert not outcome.recovered and outcome.verdict is None and outcome.reply == unrelated
-    assert runtime.messages[1] == FORMAT_NUDGE
+    assert runtime.messages[1].startswith(FORMAT_NUDGE_LEAD)
 
 
 # What llama3.1:8b answered in the fresh-clone demo on Dec 14: no issue number, both flags.
@@ -573,7 +573,11 @@ MIXED_PROSE = (
 def test_prose_after_reading_gets_one_nudge_for_the_six_lines(monkeypatch, offline_project: StarterPaths):
     script = [read_then_answer(603, MIXED_PROSE), answer_only(KNOWN_603)]
     outcome, runtime, lines = run_scripted(monkeypatch, offline_project, script, SESSION_ERROR)
-    assert runtime.messages[1] == FORMAT_NUDGE
+    # The nudge restates the error and names what was read: told only "use the issues you
+    # already read", llama3.1:8b called read_issue on #1, #2 and #3 (Dec 16).
+    nudge = runtime.messages[1]
+    assert nudge.startswith(FORMAT_NUDGE_LEAD) and SESSION_ERROR in nudge
+    assert f"#603: {ISSUE_603.title}" in nudge and "without calling any tool" in nudge
     assert runtime.agents[0]["session_id"] == runtime.agents[1]["session_id"]  # same session
     assert outcome.verdict is not None and outcome.match == "strong"
     rows = receipts.load(offline_project.receipts)

@@ -61,11 +61,43 @@ DRAFT_NUDGE = (
     "with a title and the report you just wrote as the body. Do not answer in text."
 )
 
-# Sent once, in the same session, when the agent read issues but answered in prose.
-FORMAT_NUDGE = (
-    "Your answer was not in the six-line format, so it cannot be checked. Use the issues you "
-    "already read; do not read them again.\n\n" + ANSWER_FORMAT
-)
+# The turn that asks again for the six lines has its own instructions: the check turn's say
+# "You must call read_issue before you answer", and with those llama3.1:8b, told only "use the
+# issues you already read", called read_issue on #1, #2 and #3 (Dec 16 2026).
+FORMAT_INSTRUCTIONS = """\
+You help a developer who hit an error while building with OpenMinion or Cortensor.
+You already read the issues listed in the message. Do not call any tool: answer from them.
+Answer in the six-line format at the end of the message, and nothing else.
+
+Rules:
+- "Known: yes" only when the issue shows the same error message or clearly the same cause.
+  Sharing a word such as "provider" or "session" is not enough: then answer "Known: no".
+- Only use issue numbers listed in the message.
+- Copy the workaround from the issue text. Never invent one.
+"""
+
+FORMAT_NUDGE_LEAD = "Your answer was not in the six-line format, so it cannot be checked."
+
+
+def format_nudge(error_text: str, issue_texts: dict[int, str]) -> str:
+    """Sent once, in the same session, when the agent read issues but answered in prose. It
+    restates the error and names each issue already read, so nothing has to be recalled."""
+    read = [f"#{number}: {text.splitlines()[0][:160]}" for number, text in sorted(issue_texts.items()) if text]
+    return "\n".join(
+        [
+            FORMAT_NUDGE_LEAD,
+            "",
+            "Error:",
+            error_text.strip(),
+            "",
+            "Issues you already read:",
+            *(read or ["none"]),
+            "",
+            "Answer now from those issues, without calling any tool.",
+            "",
+            ANSWER_FORMAT,
+        ]
+    )
 
 
 def build_check_message(

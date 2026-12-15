@@ -37,10 +37,11 @@ from .prompts import (
     CHECK_INSTRUCTIONS,
     DRAFT_INSTRUCTIONS,
     DRAFT_NUDGE,
-    FORMAT_NUDGE,
+    FORMAT_INSTRUCTIONS,
     Verdict,
     build_check_message,
     build_draft_message,
+    format_nudge,
     parse_verdict,
 )
 from .receipts import Receipt
@@ -682,8 +683,8 @@ def explain_error(
                     runtime,
                     step="check",
                     attempt=attempt + 1,
-                    instructions=CHECK_INSTRUCTIONS,
-                    message=FORMAT_NUDGE,
+                    instructions=FORMAT_INSTRUCTIONS,
+                    message=format_nudge(error_text, check.log.issue_texts),
                     tool_names=check_tools,
                     session_id=session,
                     seed=check.log,
