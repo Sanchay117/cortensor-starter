@@ -91,14 +91,21 @@ def from_result(receipt: Receipt, result: Any) -> Receipt:
 _GATEWAY_ID = re.compile(r"\bgw-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
 
 
-def from_exception(receipt: Receipt, exc: BaseException) -> Receipt:
-    """Keep the ids a failed run still carries: OpenMinion's, and Portal's gateway id."""
+def from_exception(receipt: Receipt, exc: BaseException, turn_ids: tuple[str, str] | None = None) -> Receipt:
+    """Keep the ids a failed run still has.
+
+    OpenMinion's error puts the provider's request id in `details["request_id"]` (on Portal,
+    the gw-... gateway id); its own run and request ids come from its log line, passed in as
+    `turn_ids` (see diagnose.failed_turn_ids).
+    """
     details = getattr(exc, "details", None)
-    if isinstance(details, dict):
-        receipt.run_id = receipt.run_id or str(details.get("run_id", "") or "")
-        receipt.request_id = receipt.request_id or str(details.get("request_id", "") or "")
-    if match := _GATEWAY_ID.search(f"{exc} {receipt.error}"):
-        receipt.provider_request_id = match.group(0)
+    provider_id = str(details.get("request_id", "") or "") if isinstance(details, dict) else ""
+    if not provider_id and (match := _GATEWAY_ID.search(f"{exc} {receipt.error}")):
+        provider_id = match.group(0)
+    receipt.provider_request_id = receipt.provider_request_id or provider_id
+    if turn_ids:
+        receipt.run_id = receipt.run_id or turn_ids[0]
+        receipt.request_id = receipt.request_id or turn_ids[1]
     return receipt
 
 

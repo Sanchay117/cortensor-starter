@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -336,6 +337,40 @@ def run_scripted(monkeypatch, paths: StarterPaths, script, error: str, approve=l
         **kwargs,
     )
     return outcome, runtime, lines
+
+
+def gateway_timeout(tools, on_delta, approval_callback):
+    """What OpenMinion did on Portal on Dec 15: the gateway logs the turn's ids, then the
+    brain's ProviderError carries only the provider's gateway id."""
+    from openminion import ProviderError
+
+    logger = logging.getLogger("openminion.gateway.offline")
+    level = logger.level
+    logger.setLevel(logging.WARNING)
+    try:
+        logger.warning(
+            "gateway turn failed channel=%s target=%s session_id=%s run_id=%s request_id=%s error=%s",
+            "console", "api-user", "explain-0123456789ab", "run-failed-1", "req-failed-1", "timeout",
+        )
+    finally:
+        logger.setLevel(level)
+    raise ProviderError(
+        "TIMEOUT: The configured model provider timed out before it could return a decision "
+        "(openai timeout: Router pool timed out.). Please retry. "
+        "Provider request ID: gw-17056169-b27d-4b28-9739-b6a50dd0a9c5.",
+        code="TIMEOUT",
+        details={"request_id": "gw-17056169-b27d-4b28-9739-b6a50dd0a9c5", "reason_code": "provider_timeout"},
+    )
+
+
+def test_a_provider_failure_keeps_openminions_ids_and_the_gateway_id(monkeypatch, offline_project: StarterPaths):
+    error = "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user'"
+    outcome, _runtime, _lines = run_scripted(monkeypatch, offline_project, [gateway_timeout], error)
+    receipt = outcome.receipt
+    assert receipt.outcome == "provider_error"
+    assert receipt.provider_request_id == "gw-17056169-b27d-4b28-9739-b6a50dd0a9c5"
+    assert (receipt.run_id, receipt.request_id) == ("run-failed-1", "req-failed-1")
+    assert not logging.getLogger("openminion.gateway").handlers  # the listener is gone after the turn
 
 
 def test_a_model_override_reaches_the_agent_and_the_receipt(monkeypatch, offline_project: StarterPaths):

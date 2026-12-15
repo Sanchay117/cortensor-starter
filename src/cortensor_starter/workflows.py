@@ -353,6 +353,11 @@ def describe_event(event: Any) -> str | None:
 _SPACES = re.compile(r"\s+")
 
 
+def _turn_ids(found: dict[str, tuple[str, str]], session_id: str) -> tuple[str, str] | None:
+    """This turn's ids from OpenMinion's failure log line (only this turn was listened to)."""
+    return found.get(session_id) or next(reversed(found.values()), None)
+
+
 def _error_text(exc: BaseException) -> str:
     code = str(getattr(exc, "code", "") or type(exc).__name__)
     message = _SPACES.sub(" ", str(getattr(exc, "message", "") or exc)).strip()
@@ -435,31 +440,33 @@ class _Turns:
         facts = environment_facts(self.error_text, self.profile, self.model)
         by_name = {tool.__name__: tool for tool in build_tools(self.source, self.paths.drafts, self.notes, log, facts)}
         result: Any = None
+        failed_ids: dict[str, tuple[str, str]] = {}  # OpenMinion's ids for a turn that raises
         try:
-            override = {"model": self.model_override} if self.model_override else {}
-            agent = runtime.agent(
-                **override,
-                instructions=instructions,
-                agent_id=self.profile,
-                tools=[by_name[name] for name in tool_names],
-                # No forced_tools: Ollama does not enforce it (openminion#724), and forced
-                # runs answered in prose. The candidate list in the message grounds the read.
-                session_id=session_id,
-            )
-            result = agent.run_stream(
-                message,
-                on_delta=on_delta,
-                approval_callback=approval_callback,
-                timeout_seconds=TURN_TIMEOUT_SECONDS.get(self.profile, 900),
-            )
+            with diagnose.failed_turn_ids(failed_ids):
+                override = {"model": self.model_override} if self.model_override else {}
+                agent = runtime.agent(
+                    **override,
+                    instructions=instructions,
+                    agent_id=self.profile,
+                    tools=[by_name[name] for name in tool_names],
+                    # No forced_tools: Ollama does not enforce it (openminion#724), and forced
+                    # runs answered in prose. The candidate list in the message grounds the read.
+                    session_id=session_id,
+                )
+                result = agent.run_stream(
+                    message,
+                    on_delta=on_delta,
+                    approval_callback=approval_callback,
+                    timeout_seconds=TURN_TIMEOUT_SECONDS.get(self.profile, 900),
+                )
         except self.provider_error as exc:
             receipt.outcome = "provider_error"
             receipt.error = _error_text(exc)
-            receipts_mod.from_exception(receipt, exc)
+            receipts_mod.from_exception(receipt, exc, _turn_ids(failed_ids, session_id))
         except self.timeout_error as exc:
             receipt.outcome = "timeout"
             receipt.error = _error_text(exc)
-            receipts_mod.from_exception(receipt, exc)
+            receipts_mod.from_exception(receipt, exc, _turn_ids(failed_ids, session_id))
         except Exception as exc:  # noqa: BLE001 - every failure gets a receipt
             receipt.outcome = "error"
             receipt.error = _error_text(exc)

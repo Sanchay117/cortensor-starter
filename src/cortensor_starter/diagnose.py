@@ -14,7 +14,10 @@ answer when the store or the table is not there.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from .paths import StarterPaths
@@ -58,3 +61,35 @@ def closure_gate_errors(db: Path, session_id: str, since: str) -> list[str]:
 def is_portal_schema_502(cause: str) -> bool:
     """The Portal answer every closure judge call got on 2026-12-15."""
     return "HTTP 502" in cause and "advertised schema" in cause
+
+
+GATEWAY_LOGGER = "openminion.gateway"  # OpenMinion logs as openminion.gateway.<profile>
+
+
+class _FailedTurnIds(logging.Handler):
+    """Catches OpenMinion's "gateway turn failed ... run_id=%s request_id=%s" warning.
+
+    A failed turn raises an error whose details carry only the provider's request id, so this
+    log line is the one place OpenMinion's own run and request ids for that turn appear.
+    """
+
+    def __init__(self, found: dict[str, tuple[str, str]]) -> None:
+        super().__init__(level=logging.WARNING)
+        self.found = found
+
+    def emit(self, record: logging.LogRecord) -> None:
+        args = record.args
+        if str(record.msg).startswith("gateway turn failed") and isinstance(args, tuple) and len(args) >= 5:
+            self.found[str(args[2])] = (str(args[3] or ""), str(args[4] or ""))
+
+
+@contextmanager
+def failed_turn_ids(found: dict[str, tuple[str, str]]) -> Iterator[None]:
+    """While open, fills `found` with session id -> (run id, request id) for each failed turn."""
+    handler = _FailedTurnIds(found)
+    logger = logging.getLogger(GATEWAY_LOGGER)
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)

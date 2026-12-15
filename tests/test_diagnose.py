@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import asdict
 from pathlib import Path
@@ -56,22 +57,60 @@ def test_a_missing_store_or_table_gives_no_cause(tmp_path: Path):
     assert diagnose.closure_gate_errors(empty, "", "2026-12-15") == []
 
 
-def test_a_failed_run_keeps_its_ids_and_portals_gateway_id():
-    class FakeProviderError(Exception):
-        def __init__(self, message: str, details: dict):
-            super().__init__(message)
-            self.details = details
+class _ProviderError(Exception):
+    """Shaped like openminion's ProviderError: a message, a code and a details dict."""
 
-    # What the Gemma 4 run on Portal raised on Dec 15 (OpenMinion's ids are in its log line).
-    exc = FakeProviderError(
-        "TIMEOUT: The configured model provider timed out before it could return a decision (openai timeout: "
-        "Router pool timed out.). Please retry. Provider request ID: gw-17056169-b27d-4b28-9739-b6a50dd0a9c5.",
-        {"run_id": "e83d7da5be0e4d498afb4db590188937", "request_id": "471fb7f05e654099a64da540cfb7c3f2"},
+    def __init__(self, message: str, *, code: str, details: dict):
+        super().__init__(message)
+        self.code = code
+        self.details = details
+
+
+GEMMA4_TIMEOUT = (  # what the Gemma 4 run on Portal raised on Dec 15 2026
+    "TIMEOUT: The configured model provider timed out before it could return a decision (openai timeout: "
+    "Router pool timed out.). Please retry. Provider request ID: gw-17056169-b27d-4b28-9739-b6a50dd0a9c5."
+)
+
+
+def test_a_failed_run_keeps_openminions_ids_and_portals_gateway_id():
+    # OpenMinion (modules/brain/loop/failures.py) puts the PROVIDER's id in details["request_id"]
+    # and logs its own run and request ids, as the gateway did for this run.
+    exc = _ProviderError(
+        GEMMA4_TIMEOUT,
+        code="TIMEOUT",
+        details={"request_id": "gw-17056169-b27d-4b28-9739-b6a50dd0a9c5", "reason_code": "provider_timeout"},
     )
-    receipt = from_exception(Receipt(command="explain", profile="portal", model="gemma4", outcome="provider_error"), exc)
+    found: dict[str, tuple[str, str]] = {}
+    logger = logging.getLogger("openminion.gateway.portal")
+    level = logger.level
+    logger.setLevel(logging.WARNING)
+    try:
+        with diagnose.failed_turn_ids(found):
+            logger.warning(
+                "gateway turn failed channel=%s target=%s session_id=%s run_id=%s request_id=%s error=%s",
+                "console", "api-user", "explain-87e5652659d8",
+                "e83d7da5be0e4d498afb4db590188937", "471fb7f05e654099a64da540cfb7c3f2", exc,
+            )
+        logger.warning(
+            "gateway turn failed channel=%s target=%s session_id=%s run_id=%s request_id=%s error=%s",
+            "console", "api-user", "explain-other", "r2", "q2", exc,
+        )  # after the turn: not caught
+    finally:
+        logger.setLevel(level)
+    assert found == {"explain-87e5652659d8": ("e83d7da5be0e4d498afb4db590188937", "471fb7f05e654099a64da540cfb7c3f2")}
+
+    receipt = Receipt(command="explain", profile="portal", model="gemma4", outcome="provider_error")
+    from_exception(receipt, exc, found["explain-87e5652659d8"])
     assert receipt.provider_request_id == "gw-17056169-b27d-4b28-9739-b6a50dd0a9c5"
     assert (receipt.run_id, receipt.request_id) == ("e83d7da5be0e4d498afb4db590188937", "471fb7f05e654099a64da540cfb7c3f2")
     assert "provider gw-17056169-b27d-4b28-9739-b6a50dd0a9c5" in render(asdict(receipt))
+
+
+def test_without_details_the_gateway_id_comes_from_the_message():
+    receipt = Receipt(command="explain", profile="portal", model="gemma4", outcome="provider_error")
+    from_exception(receipt, RuntimeError(GEMMA4_TIMEOUT))
+    assert receipt.provider_request_id == "gw-17056169-b27d-4b28-9739-b6a50dd0a9c5"
+    assert (receipt.run_id, receipt.request_id) == ("", "")
 
 
 def test_receipts_show_the_cause():
