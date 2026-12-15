@@ -109,14 +109,17 @@ run the whole flow on OpenMinion's echo provider and the bundled tracker snapsho
 |---|---|---|---|
 | `offline` | OpenMinion echo provider | nothing | Wiring checks and CI. No model, no network. |
 | `local` | Ollama on your machine | a pulled tool-calling model | Picks Gemma 4 when pulled, else the best family it finds. Runs it with an 8,192-token window ([#725](https://github.com/openminion/openminion/issues/725)). Timeout 300 s ([#898](https://github.com/openminion/openminion/issues/898)). |
-| `portal` | Cortensor Portal, OpenAI-compatible | `CORTENSOR_API_KEY` (ask in the [Cortensor Discord](https://discord.gg/gPHh6wtZyK)) | Stores only the env var name. Doctor checks the key and Portal's live completion rate. |
+| `portal` | Cortensor Portal, OpenAI-compatible | `CORTENSOR_API_KEY`, a free key from [portal.cortensor.network](https://portal.cortensor.network) | Stores only the env var name. Doctor checks the key, lists the models it can use, and shows Portal's live completion rate. |
 | `router` | Your Cortensor router node | `CORTENSOR_ROUTER_URL`, `CORTENSOR_SESSION_ID` | Doctor refuses a missing session (OpenMinion would use session 1, [#1133](https://github.com/openminion/openminion/issues/1133)). |
 
 The default agent is always one that can start (`local`, else `offline`): a key-less Portal
 default would stop every agent from starting ([finding 2](upstream/FINDINGS.md)).
 
-The Discord link above is the invite on cortensor.network. The `discord.gg/cortensor` link
-on the Hackathon #5 docs and DoraHacks page returned "Unknown Invite" on Dec 14.
+To keep the key out of your shell history, put `CORTENSOR_API_KEY=...` in `.env` (gitignored)
+and run `uv run --env-file .env starter doctor`. Questions go to the
+[Cortensor Discord](https://discord.gg/gPHh6wtZyK), the invite on cortensor.network: the
+`discord.gg/cortensor` link on the Hackathon #5 docs and DoraHacks page returned "Unknown
+Invite" on Dec 14.
 
 ## What `starter doctor` checks
 

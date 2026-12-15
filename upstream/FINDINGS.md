@@ -29,6 +29,12 @@ Also Cortensor side: the Discord link on the Hackathon #5 docs page and the Dora
 the "Cortensor Network" server, created by the `cortensor` account, no expiry. The hackathon
 page sends entrants to Discord for Portal and Gemma 4 access, so this link is the way in.
 
+Also Cortensor side: the hackathon page lists "Portal and Gemma4 access coordination: TBD",
+but Portal keys are self-serve: sign up at portal.cortensor.network and create a free key
+(a team member pointed us there on Dec 15). The page does not link the Portal. The Portal
+app's built-in model list (Dec 15) marks only `oss-20b` "Available now"; `gemma4` (Gemma 4
+E4B), `oss-120b` and `qwen` say "No active capacity".
+
 ---
 
 ## 1. Ready to file

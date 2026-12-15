@@ -19,7 +19,7 @@ import httpx
 
 from . import OPENMINION_PIN, ollama, portal
 from .paths import StarterPaths
-from .profiles import CORTENSOR_DISCORD, configured_agents, configured_model
+from .profiles import CORTENSOR_DISCORD, PORTAL_SITE, configured_agents, configured_model
 
 OK, WARN, FAIL, INFO = "ok", "warn", "FAIL", "info"
 GH = "https://github.com/openminion/openminion/issues"
@@ -277,7 +277,7 @@ def check_portal_key(ctx: DoctorContext) -> Check:
             "Portal key",
             INFO,
             "CORTENSOR_API_KEY not set, so the `portal` profile is off",
-            fix=f"Ask for Portal access in the Cortensor Discord ({CORTENSOR_DISCORD}), then `export CORTENSOR_API_KEY=...`.",
+            fix=f"Sign up at {PORTAL_SITE}, create a free key under API keys, then `export CORTENSOR_API_KEY=...`.",
         )
     if ctx.client is None:
         return Check("Portal key", INFO, "set (not verified offline)")

@@ -25,6 +25,7 @@ from typing import Any
 from .paths import StarterPaths
 
 PORTAL_BASE_URL = "https://api.cortensor.app/v1"
+PORTAL_SITE = "https://portal.cortensor.network"  # self-serve sign-up and free API keys
 PORTAL_DEFAULT_MODEL = "oss-20b"
 ROUTER_DEFAULT_MODEL = "gpt-oss-20b"
 LOCAL_TIMEOUT_SECONDS = 300  # CPU models need far more than the 60 s default (#898)
@@ -66,7 +67,7 @@ def describe_profiles(env: dict[str, str], local_model: str | None) -> dict[str,
             "openai",
             env.get("STARTER_PORTAL_MODEL", "").strip() or PORTAL_DEFAULT_MODEL,
             ready=bool(portal_key),
-            needs="" if portal_key else f"CORTENSOR_API_KEY (ask in the Cortensor Discord, {CORTENSOR_DISCORD})",
+            needs="" if portal_key else f"CORTENSOR_API_KEY (a free key from {PORTAL_SITE})",
         ),
         "router": Profile(
             "router",
