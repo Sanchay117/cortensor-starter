@@ -1,4 +1,4 @@
-.PHONY: setup doctor demo test live repros clean
+.PHONY: setup doctor demo test live repros repro-portal clean
 
 # Install the pinned OpenMinion and this starter into .venv, then write the project config.
 setup:
@@ -25,8 +25,13 @@ live:
 # repro_1 sends one GET and one empty POST to the public Cortensor router.
 repros:
 	@for f in repros/repro_*.py; do \
+		case $$f in *portal*) echo "skipped         $$f (calls Portal: make repro-portal)"; continue;; esac; \
 		if uv run python $$f > /dev/null 2>&1; then echo "reproduced      $$f"; else echo "NOT reproduced  $$f"; fi; \
 	done
+
+# Needs CORTENSOR_API_KEY in .env (free at portal.cortensor.network); sends 3 Portal requests.
+repro-portal:
+	uv run --env-file .env python repros/repro_10_portal_structured_502.py 3
 
 clean:
 	rm -rf .starter reports/drafts
