@@ -10,7 +10,7 @@
 - `starter explain` is the example agent: tracker search in code, a check turn that reads the best match, evidence checks in code (issue numbers, a quoted phrase of the error, a workaround the issue shows failing), and an approval-gated draft turn when nothing is confirmed. Run end to end on local `llama3.1:8b` through Ollama on a known and an unfiled error.
 - `starter receipts` keeps one receipt per agent turn: model calls by purpose, tokens, time, run and request ids, approvals.
 - `starter trial` sends one keyless request to the public router's trial route.
-- 82 offline tests (no model, no network), a live test for the local profile, and CI on Python 3.11 and 3.12.
+- 84 offline tests (no model, no network), a live test for the local profile, and CI on Python 3.11 and 3.12.
 - Ten repro scripts (`make repros` runs the nine offline ones; `make repro-portal` needs a key) and eleven upstream findings: five new (four for openminion/openminion, one for both Cortensor and OpenMinion), six adding evidence to known issues (`upstream/FINDINGS.md`).
 
 ## 🔧 Next Steps
@@ -21,6 +21,7 @@
 
 ## 🐞 Known Issues
 - Small local models sometimes answer without reading an issue. The starter retries once in a fresh session and flags any answer that is still a guess.
+- llama3.1:8b often suggests `--reset-session` for #603, the flag #603's own results table shows failing (rc=1). The starter checks the workaround and the next step against the issue's text and prints the issue's statement and the command it shows working; it does not rewrite the agent's answer.
 - The `portal` profile ran live on Dec 15 2026 with a free key, but no run has finished yet: on `oss-20b` Portal answers OpenMinion's closure judge with HTTP 502 (finding 11), and on `gemma4` (`--model gemma4`) the judge passes but Portal's router timed out at 437 s in both runs. The `router` profile has not run: the public router's trial request timed out (504 after 301 s on Dec 14) and we run no node.
 - One `starter explain` makes 8 to 15 model calls on OpenMinion 0.1.26 (a check turn, plus a retry or a draft turn when needed), so an answer takes 1 to 3 minutes on a laptop model.
 - Drafts written by an 8B local model are thin (one said "Steps to reproduce: N/A"). The versions, platform and the error as pasted are added by code, and you review every draft before filing it.

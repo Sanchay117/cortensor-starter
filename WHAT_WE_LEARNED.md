@@ -105,3 +105,11 @@ Building a starter for Cortensor builders on OpenMinion 0.1.26, Dec 14 2026.
     `--model` to switch Portal models per run, `repro_10` to test a model's judge calls in
     about a minute, and a stopped turn now prints the cause OpenMinion stores but does not
     return. (Portal keys are free and self-serve at portal.cortensor.network.)
+
+14. **A follow-up turn needs its own instructions, and every line gets checked.** Recording
+    the demo on Dec 16, we asked llama3.1:8b to restate a prose answer as the six lines, in
+    the same session, under the first turn's instructions ("You must call read_issue before
+    you answer"). It called read_issue on #1, #2 and #3. The follow-up now says what is
+    already known (the error, each issue read by number and title) and that no tool is
+    needed. In the next take the workaround was right but the next step suggested the flag
+    the issue shows failing, so the check now covers every line the developer will run.
