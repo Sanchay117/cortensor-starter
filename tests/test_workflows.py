@@ -241,6 +241,8 @@ class ScriptedRuntime:
     def agent(self, **kwargs):
         tools = {tool.__name__: tool for tool in kwargs["tools"]}
         self.agents.append({"tools": sorted(tools), "session_id": kwargs["session_id"]})
+        if "model" in kwargs:
+            self.agents[-1]["model"] = kwargs["model"]
         runtime = self
 
         class Agent:
@@ -319,7 +321,7 @@ class FakeIssues:
         return self.details.get(number)
 
 
-def run_scripted(monkeypatch, paths: StarterPaths, script, error: str, approve=lambda name, args: True):
+def run_scripted(monkeypatch, paths: StarterPaths, script, error: str, approve=lambda name, args: True, **kwargs):
     runtime = ScriptedRuntime(script)
     monkeypatch.setattr(workflows, "StarterRuntime", lambda _paths: runtime)
     monkeypatch.setattr(workflows, "IssueSource", FakeIssues)
@@ -331,8 +333,20 @@ def run_scripted(monkeypatch, paths: StarterPaths, script, error: str, approve=l
         approve=approve,
         issue_mode="offline",
         on_progress=lambda seconds, line: lines.append(line),
+        **kwargs,
     )
     return outcome, runtime, lines
+
+
+def test_a_model_override_reaches_the_agent_and_the_receipt(monkeypatch, offline_project: StarterPaths):
+    outcome, runtime, _ = run_scripted(
+        monkeypatch, offline_project, [read_then_answer(603, KNOWN_603)], SESSION_ERROR, model_override="gemma4"
+    )
+    assert runtime.agents[0]["model"] == "gemma4"
+    assert receipts.load(offline_project.receipts)[0]["model"] == "gemma4"
+    # Without one, the agent gets no model argument and uses the profile's configured model.
+    _, runtime, _ = run_scripted(monkeypatch, offline_project, [read_then_answer(603, KNOWN_603)], SESSION_ERROR)
+    assert "model" not in runtime.agents[0]
 
 
 RESULTS_603 = (

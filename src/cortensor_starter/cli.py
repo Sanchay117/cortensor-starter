@@ -236,6 +236,7 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
         on_candidates=show_candidates,
         on_progress=show_progress,
         retries=0 if args.profile == "offline" else max(0, args.retries),
+        model_override=args.model or "",
     )
     _say()
     verdict = outcome.verdict
@@ -426,6 +427,9 @@ def build_parser() -> argparse.ArgumentParser:
     explain = sub.add_parser("explain", help="ask the agent whether an error is a known OpenMinion or Cortensor issue")
     explain.add_argument("error", nargs="*", help="the error text, or - to read it from stdin")
     explain.add_argument("--profile", default="local", choices=["local", "portal", "router", "offline"])
+    explain.add_argument(
+        "--model", help="another model on the same route for this run (e.g. `gemma4` on portal; doctor lists them)"
+    )
     explain.add_argument("--yes", action="store_true", help="approve the draft write without asking")
     explain.add_argument("--offline-issues", action="store_true", help="search the bundled issue snapshot, not GitHub")
     explain.add_argument("--session", help="OpenMinion session id to continue")

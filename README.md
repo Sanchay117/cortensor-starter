@@ -99,7 +99,7 @@ run the whole flow on OpenMinion's echo provider and the bundled tracker snapsho
 |---|---|
 | `starter init [--model TAG] [--force] [--keep-window]` | Builds `.starter/home/.openminion/agents.json` with `openminion config init`, then adds the four profiles. In-process runtime, no daemon. If the local model would run on Ollama's default 4,096-token window, creates and uses a `<model>-ctx8k` variant (same weights, no download; `ollama rm` removes it). |
 | `starter doctor [--offline] [--json]` | First-run checks, each with a fix and an upstream issue link. No model is called. |
-| `starter explain "<error>" [--profile P] [--yes]` | The example agent. `-` reads the error from stdin. |
+| `starter explain "<error>" [--profile P] [--model M] [--yes]` | The example agent. `-` reads the error from stdin. `--model` runs another model on the same route for one run, for example `--profile portal --model gemma4` (doctor lists the Portal models your key can use). When OpenMinion stops a turn, it prints the cause from OpenMinion's own records. |
 | `starter receipts [--last N] [--json]` | What each turn cost: route, model, model calls by purpose, tokens, time, run and request ids, approvals. |
 | `starter trial` | One keyless request to the public Cortensor router's trial route (1 per 15 minutes). |
 

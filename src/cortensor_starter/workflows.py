@@ -393,6 +393,7 @@ class _Turns:
     candidates: list[IssueHit]
     provider_error: type[BaseException]
     timeout_error: type[BaseException]
+    model_override: str = ""  # another model on the profile's route, for this run only
 
     def run(
         self,
@@ -435,7 +436,9 @@ class _Turns:
         by_name = {tool.__name__: tool for tool in build_tools(self.source, self.paths.drafts, self.notes, log, facts)}
         result: Any = None
         try:
+            override = {"model": self.model_override} if self.model_override else {}
             agent = runtime.agent(
+                **override,
                 instructions=instructions,
                 agent_id=self.profile,
                 tools=[by_name[name] for name in tool_names],
@@ -572,12 +575,17 @@ def explain_error(
     on_candidates: CandidateHook | None = None,
     on_progress: ProgressHook | None = None,
     retries: int = 1,
+    model_override: str = "",
 ) -> ExplainOutcome:
-    """Explain one error: search in code, then a check turn and, if nothing matched, a draft turn."""
+    """Explain one error: search in code, then a check turn and, if nothing matched, a draft turn.
+
+    `model_override` runs the profile's route with another model for this run only, for
+    example `gemma4` on Portal (`openminion.Agent(model=...)`).
+    """
     use_project_home(paths)
     from openminion import ProviderError, TurnTimeoutError
 
-    model = configured_model(paths, profile)
+    model = model_override or configured_model(paths, profile)
     started = time.monotonic()
     last_line = [""]
 
@@ -622,6 +630,7 @@ def explain_error(
             candidates=outcome.candidates,
             provider_error=ProviderError,
             timeout_error=TurnTimeoutError,
+            model_override=model_override,
         )
         try:
             runtime = StarterRuntime(paths)
