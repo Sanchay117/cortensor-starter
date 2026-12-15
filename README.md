@@ -71,7 +71,7 @@ uv sync --extra dev
 uv run starter init --offline
 uv run starter explain --profile offline --offline-issues "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user'"
 uv run pytest -q        # the offline suite, about 7 s
-make repros             # re-checks the nine upstream repros (repro_1 makes two small requests)
+make repros             # re-checks the nine offline upstream repros (repro_1 makes two small requests)
 ```
 
 With Ollama and any tool-calling model, the real thing takes 1 to 3 minutes per answer:
@@ -178,8 +178,8 @@ The example is one workflow. To build your own agent on the same base:
 
 ## Findings for OpenMinion and Cortensor
 
-Building this turned up four new problems and fresh evidence on six known ones, most with a
-script that shows it. `make repros` re-checks them all (exit 0 means it still reproduces):
+Building this turned up five new problems and fresh evidence on six known ones, most with a
+script that shows it. `make repros` re-checks the offline ones (exit 0 means it still reproduces):
 
 ```
 reproduced      repros/repro_1_trial_route_rewrite.py
@@ -192,6 +192,10 @@ reproduced      repros/repro_7_ollama_no_num_ctx.py
 reproduced      repros/repro_8_tool_result_cut.py
 reproduced      repros/repro_9_tool_string_arg_decoded.py
 ```
+
+The fifth new one needs a Portal key: `make repro-portal` sends OpenMinion's own closure-judge
+request to Portal three times. On Dec 15 Portal rejected `oss-20b`'s answer with HTTP 502 in 2
+of 3 tries, which makes OpenMinion void the whole turn; `gemma4` passed (finding 11).
 
 The issue drafts, the evidence and the duplicate searches are in
 [upstream/FINDINGS.md](upstream/FINDINGS.md); how each one shaped the starter is in
