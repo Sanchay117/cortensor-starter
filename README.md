@@ -3,6 +3,8 @@
 Clone, run two commands, and your first OpenMinion agent works on a local model, Cortensor
 Portal or your own Cortensor router, with the first-run traps checked before they cost you an hour.
 
+A community project for Cortensor Hackathon #5, not an official Cortensor or OpenMinion repository.
+
 **The problem.** Our own first OpenMinion CLI run failed with a misleading session error left by
 a daemon from an earlier run ([openminion#603](https://github.com/openminion/openminion/issues/603)).
 `openminion config init --provider ollama` writes a model name whether or not it is pulled. And
