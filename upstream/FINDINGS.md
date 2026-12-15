@@ -16,6 +16,7 @@ drafting, we searched openminion/openminion issues and PRs for each one (queries
 | 8 | A JSON final answer voids the closure verdict on every provider except Portal; the same decoding reaches ordinary `str` tool arguments | providers (bridge), brain | known: #1087, #1050; Ollama numbers and the Portal exception below | `repro_6_json_final_answer.py`, `repro_9_tool_string_arg_decoded.py` |
 | 9 | Ollama gets no `num_ctx`, and the server's 4,096-token default cuts the start of OpenMinion's act calls | providers (ollama) | known: #725 (fix PR #737 open); our server-side measurement below | `repro_7_ollama_no_num_ctx.py` |
 | 10 | Each string in a tool result reaches the model cut at 1,200 characters | brain (tool messages) | known: #790 (awaiting release); our consequence below | `repro_8_tool_result_cut.py` |
+| 11 | Portal answers OpenMinion's forced `submit_output` call with HTTP 502 when the model's arguments miss the schema, so on `oss-20b` the closure judge voids every tool turn; `gemma4` passes | Portal gateway; brain (closure, structured retry) | new, to report to Cortensor and OpenMinion | `repro_10_portal_structured_502.py` (needs a key: `make repro-portal`) |
 
 Cortensor side (for the Cortensor Discord, not the OpenMinion tracker): on Dec 14 at about
 12:40 UTC, one keyless `POST /api/v1/trial/completions` to router1-m1 (session 133, one-word
@@ -33,7 +34,16 @@ Also Cortensor side: the hackathon page lists "Portal and Gemma4 access coordina
 but Portal keys are self-serve: sign up at portal.cortensor.network and create a free key
 (a team member pointed us there on Dec 15). The page does not link the Portal. The Portal
 app's built-in model list (Dec 15) marks only `oss-20b` "Available now"; `gemma4` (Gemma 4
-E4B), `oss-120b` and `qwen` say "No active capacity".
+E4B), `oss-120b` and `qwen` say "No active capacity". Measured the same day with one tiny
+request each (07:37 UTC): `gemma4` answered in 11.7 s, so that label is stale; `oss-120b` got
+502 `router_error` in 2.2 s and `qwen` 504 `router_timeout` after 437.8 s; `oss-20b` returned
+200 with empty content after spending its 16-token cap (it reasons before answering).
+
+Also Cortensor side: finding 11 below (Portal's 502 on forced tool calls), and one more
+Portal error seen once: `502 router_v4_correlation_mismatch`, "Router V4 result did not
+match the originating request." (request `gw-edbf25c2-a4bb-42ba-bd83-ff3c086f84bf`, Dec 15
+about 07:47 UTC). The gateway refused a result it could not tie to our request, which is the
+safe outcome, but the router side may be mixing up results.
 
 ---
 
@@ -237,7 +247,57 @@ offered `--reset-session`, the row that table shows failing with rc=1. Workaroun
 works or fails), each under the limit, and the CLI flags a workaround that the issue's own
 lines show failing.
 
+## 11. New: Portal's 502 on forced tool calls voids OpenMinion's closure judge (both sides)
+
+OpenMinion asks for every structured answer (closure judge, freshness classifier, fact
+extraction) with one forced tool: `tools=[submit_output]`, `tool_choice` naming it, the
+schema as its parameters (`modules/brain/adapters/llm/request.py`). When the model's
+arguments do not fit that schema, Portal does not return them; it answers:
+
+```
+HTTP 502 {"error":{"message":"Model tool arguments do not match the advertised schema.",
+ "type":"server_error","param":"choices[0].message.tool_calls[0].function.arguments",
+ "code":"model_tool_contract_violation"}}
+```
+
+A 5xx is a provider error, so OpenMinion's `call_structured` raises at once
+(`modules/brain/adapters/llm/runtime.py`), and `call_structured_with_retry`
+(`modules/brain/retry.py`) never reaches its retry ladder of simpler schemas, which only runs
+on an answer it can parse and reject. The judge then fails closed, and the run returns only
+"[act] closure judgment unavailable; turn marked unverified and stopped".
+
+Evidence, Dec 15 2026 (OpenMinion 0.1.26, `starter explain --profile portal`, `oss-20b`):
+
+| When (UTC) | What | Result |
+|---|---|---|
+| 07:16 to 07:25 | agent run, request `056425c9de7a49beac3d5f6df6289683` | read #603 with a working tool call; judge got the 502 after 89 s; turn voided (543 s) |
+| 07:25 to 07:37 | retry in a fresh session, request `f77698af03f74c7dbe7635b856f0e2ca` | same: judge 502 after 149 s (722 s); the freshness classifier got the same 502, and fact extraction got 502 "Model response did not contain the required tool call." |
+| 07:46 to 07:57 | `repro_10`, the judge's real tool list, 3 tries per model | `oss-20b`: 502 `model_tool_contract_violation` twice (62 s, 58 s), once 502 `router_v4_correlation_mismatch` (3 s). `gemma4`: 200 with a valid `ClosureJudgment` twice (43 s, 45 s), once 504 `router_timeout` (437 s) |
+
+Gateway request ids: `gw-c60a0378-1312-451e-a9cc-85f54a73fb4f`, `gw-0816153c-11da-4c27-85f1-5ba0ee9ea954`
+(the 502s), `gw-756fff9b-40bb-4db6-ab2a-4f19956cff44`, `gw-ccac7935-d461-4f22-9a56-b8b9ca80b16f`
+(the passes). Neither 502 message appears in OpenMinion's code.
+
+Suggested fixes, one per side:
+- Portal: return the model's tool call as it came (200), or a 4xx that carries the raw
+  arguments, so the client's own validation and retry can run; a 5xx tells clients the
+  server failed when the model's output did.
+- OpenMinion: treat a provider-side schema rejection (`model_tool_contract_violation`) like
+  an invalid structured result, so the ladder of simpler schemas runs, or retry the judge
+  once before failing closed.
+
+What the starter does now: it reads the judge's error from OpenMinion's session store
+(`diagnose.py`) and prints it instead of "closure judgment unavailable", and
+`--model gemma4` runs the Portal profile on Gemma 4.
+
 ---
+
+### Duplicate searches run (Dec 15, GitHub search, issues and PRs)
+`"advertised schema"` (1 hit, #925, where the phrase is in a maintainer review about hiding a
+field from the schema, not this error), `portal 502` (#888 retries, unrelated), `portal
+"closure judgment"` (#1087, the JSON decoding in finding 8). Closure-judge failures with other
+causes are open as #1021, #1119, #1130 and #925; #926 explains the harmless
+`context.manifest.validation_failed` warning that precedes every judge call.
 
 ### Duplicate searches run (Dec 14, GitHub search, issues and PRs)
 `trial completions`, `api/v1 api/v2 cortensor`, `_normalize_cortensor_base_url`, `x402`,
