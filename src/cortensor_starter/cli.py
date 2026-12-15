@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from . import OPENMINION_PIN, __version__, ollama
+from . import OPENMINION_PIN, __version__, diagnose, ollama
 from .paths import StarterPaths, project_paths, use_project_home
 
 WRAP = 92
@@ -286,7 +286,18 @@ def cmd_explain(args: argparse.Namespace, paths: StarterPaths) -> int:
     elif outcome.receipt.outcome == "turn_failed":
         _say("OpenMinion stopped the turn without an answer:")
         _say(outcome.receipt.error, indent=2)
-        _say("The closest issues above still stand. Small local models do this sometimes; rerun, or try a stronger model.")
+        cause = outcome.receipt.cause
+        if cause:
+            _say("Why (OpenMinion's own record of its closure judge, which it does not return):")
+            _say(cause, indent=2)
+        if diagnose.is_portal_schema_502(cause):
+            _say("Portal rejected the judge's structured answer, so OpenMinion discarded the agent's answer.")
+            _say("Every closure judge call on Portal failed this way on Dec 15 (upstream/FINDINGS.md).")
+            _say("The closest issues above still stand; use `--profile local` for an answer.")
+        elif cause:
+            _say("The closest issues above still stand; rerun, or try another profile.")
+        else:
+            _say("The closest issues above still stand. Small local models do this sometimes; rerun, or try a stronger model.")
     elif outcome.reply:
         _say("Agent's answer (free text, not the agreed format):")
         _say(outcome.reply[:1500], indent=2)

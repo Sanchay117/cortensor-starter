@@ -46,6 +46,7 @@ class Receipt:
     approvals: list[dict[str, Any]] = field(default_factory=list)
     tools_used: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
+    cause: str = ""  # turn_failed: the closure judge's own error, from OpenMinion's session store
     openminion: str = OPENMINION_PIN
 
     def to_json(self) -> str:
@@ -138,4 +139,6 @@ def render(record: dict[str, Any]) -> str:
         lines.append(f"  approvals: {decisions}")
     if record.get("error"):
         lines.append(f"  error: {record['error']}")
+    if record.get("cause"):
+        lines.append(f"  cause: {record['cause']}")
     return "\n".join(lines)

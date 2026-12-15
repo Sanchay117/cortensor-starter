@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from . import diagnose
 from . import receipts as receipts_mod
 from .issues import IssueHit, IssueSource
 from .net import make_client
@@ -415,6 +416,7 @@ class _Turns:
             log.issue_texts.update(seed.issue_texts)
         seeded = len(log.calls)
         started = time.monotonic()
+        started_at = datetime.now(timezone.utc).isoformat()  # to find this turn's events later
         failed_phase = [False]
 
         def approval_callback(tool_name: str, args: dict[str, Any], approval_id: str) -> bool:
@@ -466,6 +468,9 @@ class _Turns:
             if is_runtime_stop(reply) or (failed_phase[0] and verdict is None):
                 receipt.outcome = "turn_failed"
                 receipt.error = _SPACES.sub(" ", reply)[:300]
+                # The run only says "closure judgment unavailable"; the store says why.
+                causes = diagnose.closure_gate_errors(diagnose.sessions_db(self.paths), session_id, started_at)
+                receipt.cause = "; ".join(causes)[:400]
             elif reply.startswith(DECLINED_REPLY):
                 turn.reply = reply
                 turn.declined = True
