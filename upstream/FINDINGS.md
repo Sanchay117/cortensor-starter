@@ -115,6 +115,7 @@ until the key is exported in every shell. The message points at OpenAI, not at t
 **Suggestions**
 - Construct providers per run target, not for `default_agent` at startup.
 - Related, closed: #650 (invalid default agent selection hidden by constructing Echo).
+- Related, open: #1209 (`setup --provider cortensor-portal` writing Portal settings into `providers.openai`), a different defect in the same setup path.
 
 ---
 
@@ -298,6 +299,65 @@ Suggested fixes, one per side:
 What the starter does now: it reads the judge's error from OpenMinion's session store
 (`diagnose.py`) and prints it instead of "closure judgment unavailable", and
 `--model gemma4` runs the Portal profile on Gemma 4.
+
+### Issue draft for openminion/openminion (the client side of finding 11)
+
+**Title:** `[0.1.27] brain: Portal's HTTP 502 to the closure judge's forced submit_output call skips the structured retry, so the judge fails closed`
+
+**Revision and route**
+- Live runs: OpenMinion 0.1.26 from PyPI, Dec 15 2026, Python 3.12.7, macOS 27.0.1 (arm64).
+  `modules/brain/adapters/llm/request.py`, `modules/brain/adapters/llm/runtime.py`,
+  `modules/brain/retry.py` and `modules/brain/schemas/closure.py` are byte-identical in 0.1.27.
+- Provider `cortensor-portal` (`https://api.cortensor.app/v1`, OpenAI-compatible), model
+  `oss-20b`, a free key.
+
+**Phase:** the closure judge (`ClosureJudgment` through `call_structured_with_retry`), after an
+act step that read one issue with a working tool call.
+
+**The request:** `tools=[submit_output]` with the `ClosureJudgment` schema as its parameters and
+`tool_choice={"type": "function", "function": {"name": "submit_output"}}`. The live runs'
+request bodies were not captured. `repros/repro_10_portal_structured_502.py` rebuilds the same
+tool list from OpenMinion's own code (`_TOOL_SCHEMA_SERVICE`, `structured_schema=ClosureJudgment`)
+with a short judge-style conversation, and got the same 502 on `oss-20b` in 2 of 3 tries.
+
+**What Portal returned:**
+```
+HTTP 502 {"error":{"message":"Model tool arguments do not match the advertised schema.",
+ "type":"server_error","param":"choices[0].message.tool_calls[0].function.arguments",
+ "code":"model_tool_contract_violation"}}
+```
+Gateway request ids `gw-c60a0378-1312-451e-a9cc-85f54a73fb4f` and
+`gw-0816153c-11da-4c27-85f1-5ba0ee9ea954`.
+
+**What OpenMinion did:** a 5xx is a provider error, so `call_structured` raises at once and
+`call_structured_with_retry` never reaches its ladder of simpler schemas, which runs only on an
+answer it can parse and reject. The judge failed closed and both agent runs returned only
+`[act] closure judgment unavailable; turn marked unverified and stopped.` (runs
+`056425c9de7a49beac3d5f6df6289683` and `f77698af03f74c7dbe7635b856f0e2ca`, 543 s and 722 s).
+The 502 text appears only in the session store's events, not in the run's result.
+
+**Counts, Dec 15:** `oss-20b`, 4 of 5 judge calls got this 502 (the fifth got 502
+`router_v4_correlation_mismatch`). `gemma4`, 2 of 3 returned a valid `ClosureJudgment` and one
+hit Portal's 504 router timeout.
+
+**Expected:** a provider-side rejection of the model's structured arguments reaches the same
+path as a structured answer OpenMinion rejects itself, so the simpler-schema ladder can run; or,
+at least, the run's result names the provider error instead of only "closure judgment
+unavailable".
+
+**Related:** #1230 (Groq rejects a whole `submit_output` request with HTTP 400 before
+OpenMinion's validation runs), #1087 (JSON final answers void the judge on other providers),
+#1021, #1119, #1130 (closure-judge failures with other causes). Portal's side (return the tool
+call, or a 4xx that carries the raw arguments) goes to Cortensor.
+
+**Workaround, kept separate:** Cortensor Starter reads the judge's error from the session store
+and prints it, and `--model gemma4` runs the Portal profile on Gemma 4.
+
+### Duplicate searches run (Dec 17, issues opened after Dec 14)
+`trial`, `"API key is missing"`, `process_mode`, `"list-providers"` (no results), `portal`
+(#1209, setup overwriting `providers.openai`, a different defect from finding 2; #1211, the
+Cortensor provider re-POSTing on offchain pending, unrelated), `submit_output` (#1230, related
+to finding 11 above). Control query `cron` returned 5 results.
 
 ---
 
