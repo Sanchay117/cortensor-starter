@@ -1,4 +1,3 @@
-# Entry to add to the root PROJECTS.yml of cortensor/community-projects.
 - name: cortensor-starter
   category: apps
   owner: "@Sanchay117"

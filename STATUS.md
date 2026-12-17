@@ -16,12 +16,12 @@
 ## 🔧 Next Steps
 - Run the example agent on Gemma 4 through Ollama, and finish one Portal run on `gemma4` once Portal's router stops timing out; add both to `BUILDING_BLOCKS_TESTED.md`.
 - File findings 1 to 4 on openminion/openminion and follow them to a fix.
-- Re-test on each new OpenMinion release (`make test`, then `make live`) and move the pin.
+- Re-test on each new OpenMinion release (`make test`, then `make live`) and move the pin. Checked 0.1.27 on Dec 17: the offline tests and first run pass and the nine offline repros still reproduce; the pin stays on 0.1.26, the version every live run used.
 - A second example workflow that uses the same profiles, doctor and receipts.
 
 ## 🐞 Known Issues
 - Small local models sometimes answer without reading an issue. The starter retries once in a fresh session and flags any answer that is still a guess.
 - llama3.1:8b often suggests `--reset-session` for #603, the flag #603's own results table shows failing (rc=1). The starter checks the workaround and the next step against the issue's text and prints the issue's statement and the command it shows working; it does not rewrite the agent's answer.
 - The `portal` profile ran live on Dec 15 2026 with a free key, but no run has finished yet: on `oss-20b` Portal answers OpenMinion's closure judge with HTTP 502 (finding 11), and on `gemma4` (`--model gemma4`) the judge passes but Portal's router timed out at 437 s in both runs. The `router` profile has not run: the public router's trial request timed out (504 after 301 s on Dec 14) and we run no node.
-- One `starter explain` makes 8 to 15 model calls on OpenMinion 0.1.26 (a check turn, plus a retry or a draft turn when needed), so an answer takes 1 to 3 minutes on a laptop model.
+- One `starter explain` makes 7 to 15 model calls on OpenMinion 0.1.26 (a check turn, plus a retry or a draft turn when needed), so an answer takes 1 to 3 minutes on a laptop model.
 - Drafts written by an 8B local model are thin (one said "Steps to reproduce: N/A"). The versions, platform and the error as pasted are added by code, and you review every draft before filing it.

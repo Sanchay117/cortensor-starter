@@ -3,6 +3,8 @@
 Found while building Cortensor Starter on OpenMinion 0.1.26 (PyPI), Dec 14 2026. Each one has a
 script in `repros/` that prints the evidence and exits 0 when the problem reproduces. Before
 drafting, we searched openminion/openminion issues and PRs for each one (queries listed at the end).
+Re-checked on OpenMinion 0.1.27 (PyPI) on Dec 17 2026: all nine offline repros still reproduce,
+and so does finding 4.
 
 | # | Finding | Area | Status upstream | Repro |
 |---|---|---|---|---|
@@ -52,7 +54,7 @@ safe outcome, but the router side may be mixing up results.
 **Title:** `llm(cortensor): the /api/v1/ to /api/v2/ base URL rewrite makes the router's v1-only trial and x402 completion routes unreachable`
 
 **Environment**
-- OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64)
+- OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64); reproduced again on 0.1.27 (Dec 17)
 - Provider: `cortensor` (direct router), base_url `https://router1-m1.cortensor.app/api/v1/trial/completions`
 - Router: router1-m1.cortensor.app, `GET /api/v1/about` on 2026-12-14 at 12:31 UTC: network `mainnet1`, `trial_enabled: true`, 1 trial request per 900 s, trial completion session 133
 
@@ -91,7 +93,7 @@ all without credentials, and the 404 does not say why.
 **Title:** `runtime: a key-less default agent stops APIRuntime from starting, even for runs that name another agent`
 
 **Environment**
-- OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64)
+- OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64); reproduced again on 0.1.27 (Dec 17)
 - Fresh `OPENMINION_HOME`, `config init --provider echo`, then `setup --no-chat --agent portal --provider cortensor-portal --model oss-20b`
 
 **Summary**
@@ -120,7 +122,7 @@ until the key is exported in every shell. The message points at OpenAI, not at t
 
 **Title:** `config: an unknown runtime.process_mode silently runs as daemon (in_process included)`
 
-**Environment:** OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64)
+**Environment:** OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64); reproduced again on 0.1.27 (Dec 17)
 
 **Summary**
 `base/config/parse.py::_normalize_process_mode` accepts `single-process`, `single_process`,
@@ -156,7 +158,7 @@ fallback exists in other normalizers (`_normalize_channel_authenticity_mode`,
 
 **Summary:** `openminion setup --help` lists `--json  Print machine-readable output`. Using it
 in a normal setup (`openminion setup --no-chat --agent local --provider ollama --model llama3.1:8b --json`)
-exits with `--json requires --list-providers`.
+exits with `--json requires --list-providers` (OpenMinion 0.1.26 and 0.1.27, exit code 2).
 
 **Expected:** either JSON output for every setup run (useful for scripts that need the written
 config path and agent id), or help text that says `--json` applies to `--list-providers` only.

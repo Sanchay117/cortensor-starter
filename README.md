@@ -1,34 +1,45 @@
 # Cortensor Starter
 
-Clone, run two commands, and your first OpenMinion agent works on a local model, Cortensor
-Portal or your own Cortensor router, with the first-run traps checked before they cost you an hour.
+Your first OpenMinion agent on Cortensor in two commands, with each first-run trap checked
+before it costs you an hour.
+
+[Demo video, 3:20](https://youtu.be/VIDEO_ID) · [Try it in 60 seconds](#for-judges-try-it-in-60-seconds) ·
+[Findings for OpenMinion and Cortensor](upstream/FINDINGS.md) ·
+[Building Blocks Tested](BUILDING_BLOCKS_TESTED.md) · [What We Learned](WHAT_WE_LEARNED.md)
 
 A community project for Cortensor Hackathon #5, not an official Cortensor or OpenMinion repository.
 
-**The problem.** Our own first OpenMinion CLI run failed with a misleading session error left by
-a daemon from an earlier run ([openminion#603](https://github.com/openminion/openminion/issues/603)).
-`openminion config init --provider ollama` writes a model name whether or not it is pulled. And
-Cortensor Portal completed 226 of its last 502 requests (45%, 24 hours to Dec 14 2026, Portal's
-public status API), while one OpenMinion tool turn makes 8 model calls. New builders lose their
-first hour to setup, then cannot see why a turn failed.
+**The problem.** Someone trying OpenMinion on Cortensor for the first time hits traps before
+their first agent answers. We hit these, and each one was silent or misleading:
+- Our first CLI run (Dec 14) failed with a session-ownership error that hid the real cause, a
+  model that was never pulled ([#603](https://github.com/openminion/openminion/issues/603)).
+- Adding a Portal agent without a key stopped every agent from starting, the local one too,
+  with an error that names "OpenAI" ([finding 2](upstream/FINDINGS.md#2-ready-to-file)).
+- Ollama's default 4,096-token window cut the start of OpenMinion's longer prompts (4,366 to
+  4,489 tokens, measured Dec 14), so the agent lost the user's request
+  ([#725](https://github.com/openminion/openminion/issues/725)).
+- Cortensor Portal finished 373 of 882 requests in the 24 hours to Dec 17 2026, 11:40 UTC
+  (42%, Portal's public status API), while one OpenMinion turn makes 7 to 9 model calls and
+  OpenMinion does not retry a failed one ([#888](https://github.com/openminion/openminion/issues/888)).
 
-**What it is.** A clone-and-run starter: a preflight that names each trap with its fix, four
-model profiles, a receipt for every turn, offline tests and CI, and one useful example agent to
-copy.
+**What it is.** A clone-and-run starter: a preflight that names each trap with its fix, an
+example agent worth copying, four model profiles, a receipt for every agent turn, and offline
+tests with CI.
 
 **How it works.**
-1. `make setup` installs the pinned OpenMinion 0.1.26 and writes a project-local, in-process config.
-2. `starter doctor` checks the first-run traps and prints a fix and the upstream issue for each.
-3. `starter explain "<your error>"` runs the example agent. It checks OpenMinion's public issue
-   tracker and tells you whether your error is a known bug, with the workaround from the issue.
-   If nothing matches, it drafts a bug report and saves it only if you approve. Every agent
-   turn leaves a receipt: model calls, tokens, time and ids.
+1. `starter doctor` checks each first-run trap and prints the fix, with the upstream issue
+   where there is one.
+2. `starter explain "<your error>"` is an OpenMinion agent that tells you whether your error is
+   a known bug. It reads the closest issue on OpenMinion's tracker, and the starter's code
+   checks the answer against what it read. If nothing matches, it drafts a bug report and
+   saves it only if you approve. Nothing is ever posted.
+3. Every agent turn leaves a receipt: model calls by purpose, tokens, time, run and request
+   ids. Profiles wire the same agent to a local model, to Cortensor Portal or to your own
+   Cortensor router.
 
-**Links:** demo video (coming) · [Building Blocks Tested](BUILDING_BLOCKS_TESTED.md) ·
-[What We Learned](WHAT_WE_LEARNED.md) · [Upstream findings](upstream/FINDINGS.md)
-
-**What it looks like.** Real output on a laptop (local `llama3.1:8b`, Dec 14 2026), abridged.
-An error that is a known bug:
+**A real run, shown uncut in the video.** Dec 16 2026, `llama3.1:8b` on a laptop through
+Ollama. The agent named the right issue, but it also suggested a flag that the issue's own
+results table shows failing, so the starter flagged that flag and showed the command that works:
 
 ```
 $ uv run starter explain "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user'"
@@ -36,14 +47,28 @@ $ uv run starter explain "ValueError: Session 'cli-run' belongs to target 'api-u
 Known issue: #603 (the agent's confidence: high)
   https://github.com/openminion/openminion/issues/603
 Evidence: the issue quotes your error word for word.
-What is going wrong: The daemon and in-process routes disagree about who owns the session id
-`cli-run`: a daemon-routed `openminion run` stores it with target `api-user`, while the
-in-process route expects `cli-user`.
-Workaround: Try using a different session id by running `openminion run --session <new-id>`.
+What is going wrong: In-process runs fail with a session-ownership ValueError after any
+daemon-routed turn due to a mismatch between the target and session ownership.
+Workaround the agent suggested: Use `--reset-session` or create a new session id with
+`--session <new-id>` before running the in-process command.
+Careful: #603 reports `--reset-session` failing:
+  | `run --session cli-run --reset-session` | rc=1, same `ValueError` (reset does not bypass
+  the ownership check) |
+and shows this working instead:
+  | `run --session <new-id>` | rc=0, creates `<new-id>` as `cli-user` |
+Next step: Check the issue #603 for further information and consider contributing to the
+fix.
+
+Receipts, one per agent turn (`starter receipts` shows them all):
+  2026-12-15T18:45:16+00:00  explain/check  local/llama3.1:8b-ctx8k  ok  72.3 s
+    7 model call(s) (act 3, entry 1, freshness_classify 1, judge 1, reflect 1), 1 tool
+  call(s), 20,189 tokens in, 626 out
+    run 5cc3575ad22c4a568e13f73c52122a9f  request 82dba81cd4814fdca16480ea1ecfee5c
 ```
 
-An error nobody has filed. The agent's guess (#717, with high confidence) fails the evidence
-check, so it becomes a lead and the agent drafts a report, saved only after you approve:
+An error nobody has filed (Dec 14, abridged). The agent's guess (#717, with high confidence)
+fails the evidence check, so it becomes a lead and the agent drafts a report, saved only after
+you approve:
 
 ```
 $ uv run starter explain "RuntimeError: OpenAI provider selected but API key is missing (running agent 'local')"
@@ -61,8 +86,8 @@ Draft saved: reports/drafts/20261214-145822-openai-provider-selected-but-api-key
 Review it, then file it yourself: nothing is posted anywhere.
 ```
 
-Each answer took 2 to 3 minutes and 15 model calls, and each turn left a receipt with the
-model calls by purpose, tokens and ids.
+On a laptop model an answer takes 1 to 3 minutes and 7 to 15 model calls; the receipt shows
+where they went.
 
 ## For judges: try it in 60 seconds
 
@@ -75,6 +100,9 @@ uv run starter explain --profile offline --offline-issues "ValueError: Session '
 uv run pytest -q        # the offline suite, about 7 s
 make repros             # re-checks the nine offline upstream repros (repro_1 makes two small requests)
 ```
+
+Pinned to OpenMinion 0.1.26. Also checked on 0.1.27 (Dec 17): the 84 tests and the offline
+first run pass, and all nine offline repros still reproduce.
 
 With Ollama and any tool-calling model, the real thing takes 1 to 3 minutes per answer:
 `make setup`, `make doctor`, `make demo`.
