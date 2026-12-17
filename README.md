@@ -4,7 +4,7 @@ Your first OpenMinion agent on Cortensor, with each first-run trap checked befor
 you an hour.
 
 [![CI](https://github.com/Sanchay117/cortensor-starter/actions/workflows/ci.yml/badge.svg)](https://github.com/Sanchay117/cortensor-starter/actions/workflows/ci.yml)
-[Demo video, 3:20](https://youtu.be/VIDEO_ID) · [Try it in 60 seconds](#for-judges-try-it-in-60-seconds) ·
+[Demo video, 3:20](https://youtu.be/GUb-dtMfWWo) · [Try it in 60 seconds](#for-judges-try-it-in-60-seconds) ·
 [Findings for OpenMinion and Cortensor](upstream/FINDINGS.md) ·
 [Building Blocks Tested](BUILDING_BLOCKS_TESTED.md) · [What We Learned](WHAT_WE_LEARNED.md)
 
