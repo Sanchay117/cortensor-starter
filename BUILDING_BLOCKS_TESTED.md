@@ -2,7 +2,8 @@
 
 OpenMinion 0.1.26 (PyPI), Dec 14 2026. Local runs: Ollama 0.22.1 with `llama3.1:8b` on an Apple
 silicon Mac (24 GB). Every agent run left a receipt in `.starter/receipts.jsonl`; the numbers below
-come from those receipts and from `BUILD_LOG.md` in the parent folder.
+come from those receipts and from [BUILD_LOG.md](BUILD_LOG.md). The run in the video is in
+[runs/2026-12-16-take3](runs/2026-12-16-take3/) with its receipt.
 
 | Building block | How the starter uses it | Result |
 |---|---|---|

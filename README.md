@@ -1,8 +1,9 @@
 # Cortensor Starter
 
-Your first OpenMinion agent on Cortensor in two commands, with each first-run trap checked
-before it costs you an hour.
+Your first OpenMinion agent on Cortensor, with each first-run trap checked before it costs
+you an hour.
 
+[![CI](https://github.com/Sanchay117/cortensor-starter/actions/workflows/ci.yml/badge.svg)](https://github.com/Sanchay117/cortensor-starter/actions/workflows/ci.yml)
 [Demo video, 3:20](https://youtu.be/VIDEO_ID) · [Try it in 60 seconds](#for-judges-try-it-in-60-seconds) ·
 [Findings for OpenMinion and Cortensor](upstream/FINDINGS.md) ·
 [Building Blocks Tested](BUILDING_BLOCKS_TESTED.md) · [What We Learned](WHAT_WE_LEARNED.md)
@@ -16,11 +17,11 @@ their first agent answers. We hit these, and each one was silent or misleading:
 - Adding a Portal agent without a key stopped every agent from starting, the local one too,
   with an error that names "OpenAI" ([finding 2](upstream/FINDINGS.md#2-ready-to-file)).
 - Ollama's default 4,096-token window cut the start of OpenMinion's longer prompts (4,366 to
-  4,489 tokens, measured Dec 14), so the agent lost the user's request
+  4,468 tokens, measured Dec 14), so the agent lost the user's request
   ([#725](https://github.com/openminion/openminion/issues/725)).
 - Cortensor Portal finished 373 of 882 requests in the 24 hours to Dec 17 2026, 11:40 UTC
-  (42%, Portal's public status API), while one OpenMinion turn makes 7 to 9 model calls and
-  OpenMinion does not retry a failed one ([#888](https://github.com/openminion/openminion/issues/888)).
+  (42%, Portal's public status API), while one OpenMinion turn that uses a tool made 7 to 15
+  model calls in our runs and OpenMinion does not retry a failed one ([#888](https://github.com/openminion/openminion/issues/888)).
 
 **What it is.** A clone-and-run starter: a preflight that names each trap with its fix, an
 example agent worth copying, four model profiles, a receipt for every agent turn, and offline
@@ -35,11 +36,14 @@ tests with CI.
    saves it only if you approve. Nothing is ever posted.
 3. Every agent turn leaves a receipt: model calls by purpose, tokens, time, run and request
    ids. Profiles wire the same agent to a local model, to Cortensor Portal or to your own
-   Cortensor router.
+   Cortensor router (doctor checks the router settings, but we have no node, so that route has
+   not run).
 
-**A real run, shown uncut in the video.** Dec 16 2026, `llama3.1:8b` on a laptop through
-Ollama. The agent named the right issue, but it also suggested a flag that the issue's own
-results table shows failing, so the starter flagged that flag and showed the command that works:
+**A real run, shown uncut in the video.** Dec 16 2026 at 00:14 IST (Dec 15, 18:45 UTC on the
+receipt), `llama3.1:8b` on a laptop through Ollama. The agent named the right issue, but it also
+suggested a flag that the issue's own results table shows failing, so the starter flagged that
+flag and showed the command that works. The whole transcript, the receipt and each model call
+are in [runs/2026-12-16-take3](runs/2026-12-16-take3/):
 
 ```
 $ uv run starter explain "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user'"
@@ -91,7 +95,8 @@ where they went.
 
 ## For judges: try it in 60 seconds
 
-No model, no key and no network needed for this part:
+No model and no key needed for this part. After `uv sync` fetches the dependencies, only
+`repro_1` touches the network:
 
 ```bash
 uv sync --extra dev
@@ -101,11 +106,12 @@ uv run pytest -q        # the offline suite, about 7 s
 make repros             # re-checks the nine offline upstream repros (repro_1 makes two small requests)
 ```
 
-Pinned to OpenMinion 0.1.26. Also checked on 0.1.27 (Dec 17): the 84 tests and the offline
+Pinned to OpenMinion 0.1.26. Also checked on 0.1.27 (Dec 17): the 85 tests and the offline
 first run pass, and all nine offline repros still reproduce.
 
-With Ollama and any tool-calling model, the real thing takes 1 to 3 minutes per answer:
-`make setup`, `make doctor`, `make demo`.
+With Ollama and `llama3.1:8b` (the model we tested, a 4.9 GB download), the real thing takes
+1 to 3 minutes per answer: `make setup`, `make doctor`, `make demo`. Without them, read the
+recorded run in [runs/2026-12-16-take3](runs/2026-12-16-take3/) or watch it in the video.
 
 ## Quickstart
 
@@ -114,7 +120,7 @@ Needs Python 3.11+, [uv](https://docs.astral.sh/uv/) and, for the `local` profil
 
 ```bash
 git clone <this repo> && cd cortensor-starter
-ollama pull llama3.1:8b       # tested; any tool-calling model works
+ollama pull llama3.1:8b       # the model we tested, 4.9 GB
 make setup                    # uv sync + starter init
 uv run starter doctor
 uv run starter explain "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user'"
@@ -131,16 +137,16 @@ run the whole flow on OpenMinion's echo provider and the bundled tracker snapsho
 | `starter doctor [--offline] [--json]` | First-run checks, each with a fix and an upstream issue link. No model is called. |
 | `starter explain "<error>" [--profile P] [--model M] [--yes]` | The example agent. `-` reads the error from stdin. `--model` runs another model on the same route for one run, for example `--profile portal --model gemma4` (doctor lists the Portal models your key can use). When OpenMinion stops a turn, it prints the cause from OpenMinion's own records. |
 | `starter receipts [--last N] [--json]` | What each turn cost: route, model, model calls by purpose, tokens, time, run and request ids, approvals. |
-| `starter trial` | One keyless request to the public Cortensor router's trial route (1 per 15 minutes). |
+| `starter trial` | One keyless request to the public Cortensor router's trial route (1 per 15 minutes). Ours on Dec 14 and Dec 17 both timed out (HTTP 504 after about 300 s). |
 
 ## Profiles
 
 | Profile | Route | Needs | Notes |
 |---|---|---|---|
 | `offline` | OpenMinion echo provider | nothing | Wiring checks and CI. No model, no network. |
-| `local` | Ollama on your machine | a pulled tool-calling model | Picks Gemma 4 when pulled, else the best family it finds. Runs it with an 8,192-token window ([#725](https://github.com/openminion/openminion/issues/725)). Timeout 300 s ([#898](https://github.com/openminion/openminion/issues/898)). |
+| `local` | Ollama on your machine | a pulled tool-calling model | Picks `llama3.1` (tested) when pulled, else Gemma 4 (not yet run locally), else the best tool-calling family it finds. Runs it with an 8,192-token window ([#725](https://github.com/openminion/openminion/issues/725)). Timeout 300 s ([#898](https://github.com/openminion/openminion/issues/898)). |
 | `portal` | Cortensor Portal, OpenAI-compatible | `CORTENSOR_API_KEY`, a free key from [portal.cortensor.network](https://portal.cortensor.network) | Stores only the env var name. Doctor checks the key, lists the models it can use, and shows Portal's live completion rate. |
-| `router` | Your Cortensor router node | `CORTENSOR_ROUTER_URL`, `CORTENSOR_SESSION_ID` | Doctor refuses a missing session (OpenMinion would use session 1, [#1133](https://github.com/openminion/openminion/issues/1133)). |
+| `router` | Your Cortensor router node | `CORTENSOR_ROUTER_URL`, `CORTENSOR_SESSION_ID` | Doctor refuses a missing session (OpenMinion would use session 1, [#1133](https://github.com/openminion/openminion/issues/1133)). Not yet run: we have no node. |
 
 The default agent is always one that can start (`local`, else `offline`): a key-less Portal
 default would stop every agent from starting ([finding 2](upstream/FINDINGS.md)).
@@ -160,7 +166,7 @@ Invite" on Dec 14.
 | OpenMinion daemon | a daemon still listening on 127.0.0.1:18789 | [#603](https://github.com/openminion/openminion/issues/603) |
 | Proxy settings | bracketed IPv6 entries in `NO_PROXY` | [#834](https://github.com/openminion/openminion/issues/834) |
 | Ollama and local model | Ollama down, configured model not pulled, model without tool calling | |
-| Ollama context window | a local model on Ollama's default 4,096 tokens, which silently cuts the start of OpenMinion's act calls (measured 4,366 to 4,489 tokens) | [#725](https://github.com/openminion/openminion/issues/725) |
+| Ollama context window | a local model on Ollama's default 4,096 tokens, which silently cuts the start of OpenMinion's act calls (measured 4,366 to 4,468 tokens) | [#725](https://github.com/openminion/openminion/issues/725) |
 | Portal key | missing or rejected key (keeps the request id) | |
 | Portal health | today's completion rate, times the model calls your turns really make | [#888](https://github.com/openminion/openminion/issues/888) |
 | Router profile | URL without a session, session 1, the public trial's limits | [#1133](https://github.com/openminion/openminion/issues/1133) |
@@ -224,8 +230,10 @@ reproduced      repros/repro_9_tool_string_arg_decoded.py
 ```
 
 The fifth new one needs a Portal key: `make repro-portal` sends OpenMinion's own closure-judge
-request to Portal three times. On Dec 15 Portal rejected `oss-20b`'s answer with HTTP 502 in 2
-of 3 tries, which makes OpenMinion void the whole turn; `gemma4` passed (finding 11).
+request to Portal three times. On Dec 15 every judge call on `oss-20b` got HTTP 502 (5 of 5
+across two agent runs and the repro: 4 said the model's tool arguments did not match the
+schema, 1 was a router error), and OpenMinion then voids the whole turn. `gemma4` returned a
+valid verdict in 2 of 3 tries; the third timed out (finding 11).
 
 The issue drafts, the evidence and the duplicate searches are in
 [upstream/FINDINGS.md](upstream/FINDINGS.md); how each one shaped the starter is in
@@ -247,6 +255,8 @@ src/cortensor_starter/        cli.py, preflight.py, profiles.py, workflows.py, t
 src/cortensor_starter/data/   openminion_issues.json (tracker snapshot), cortensor_notes.json
 repros/                       one script per upstream finding; exit 0 means it reproduced
 upstream/FINDINGS.md          the findings, ready to file, with the duplicate searches
+runs/2026-12-16-take3/        the recorded run from the video: transcript, receipt, model calls
+BUILD_LOG.md                  every measurement, with its date and time
 scripts/refresh_issue_snapshot.py
 tests/
 ```

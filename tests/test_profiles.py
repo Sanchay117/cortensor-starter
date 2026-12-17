@@ -91,3 +91,13 @@ def test_write_config_uses_the_official_init_and_stays_in_process(project: Start
     write_config(project, describe_profiles({}, local_model=None), {}, force=False)
     config = json.loads(path.read_text(encoding="utf-8"))
     assert config["default_agent"] == "offline"
+
+
+def test_the_local_profile_prefers_the_tested_model_family():
+    from cortensor_starter.ollama import pick_model
+
+    # llama3.1 is the family this starter ran end to end; Gemma 4 comes next.
+    assert pick_model(["gemma4:e2b", "llama3.1:8b", "qwen3:8b"]) == "llama3.1:8b"
+    assert pick_model(["qwen3:8b", "gemma4:e2b"]) == "gemma4:e2b"
+    assert pick_model(["llama3.1:8b-ctx8k", "llama3.1:8b"]) == "llama3.1:8b"
+    assert pick_model(["nomic-embed-text"]) is None

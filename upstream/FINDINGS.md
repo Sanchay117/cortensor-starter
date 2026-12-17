@@ -157,9 +157,18 @@ fallback exists in other normalizers (`_normalize_channel_authenticity_mode`,
 
 **Title:** `cli: setup --json is documented as a general flag but only works with --list-providers`
 
-**Summary:** `openminion setup --help` lists `--json  Print machine-readable output`. Using it
-in a normal setup (`openminion setup --no-chat --agent local --provider ollama --model llama3.1:8b --json`)
-exits with `--json requires --list-providers` (OpenMinion 0.1.26 and 0.1.27, exit code 2).
+**Environment:** OpenMinion 0.1.26 from PyPI, Python 3.12.7, macOS 27.0.1 (arm64); reproduced again on 0.1.27 (Dec 17)
+
+**Summary:** `openminion setup --help` lists `--json  Print machine-readable output` as a general
+flag, but setup refuses it unless `--list-providers` is also given.
+
+**Steps:** in a throwaway home, so nothing touches yours:
+```bash
+HOME=$(mktemp -d) openminion setup --no-chat --agent local --provider ollama --model llama3.1:8b --json
+```
+
+**Actual:** `Setup failed: --json requires --list-providers.`, exit code 2, nothing written (the
+same on 0.1.26 and 0.1.27).
 
 **Expected:** either JSON output for every setup run (useful for scripts that need the written
 config path and agent id), or help text that says `--json` applies to `--list-providers` only.
@@ -227,7 +236,7 @@ with `num_ctx` 32768 behind a unique first message, so no prompt cache shortens 
 | Run | Act calls, true size | Ollama evaluated |
 |---|---|---|
 | default window (4,096) | 4,366 / 4,401 / 4,468 tokens | 3,685 / 3,720 / 3,788 |
-| same weights, `num_ctx` 8192 (Modelfile variant) | 4,371 to 4,489 tokens (4 calls, 2 runs) | the same, whole |
+| same weights, `num_ctx` 8192 (Modelfile variant) | 4,372 to 4,489 tokens (4 calls, 2 runs) | the same, whole |
 
 Every non-act call was under 4,096 (398 to 3,274 tokens). About 3k tokens of each act
 call is the 12,301-character system prompt. Each evaluated count is about 680 tokens
@@ -318,7 +327,15 @@ act step that read one issue with a working tool call.
 `tool_choice={"type": "function", "function": {"name": "submit_output"}}`. The live runs'
 request bodies were not captured. `repros/repro_10_portal_structured_502.py` rebuilds the same
 tool list from OpenMinion's own code (`_TOOL_SCHEMA_SERVICE`, `structured_schema=ClosureJudgment`)
-with a short judge-style conversation, and got the same 502 on `oss-20b` in 2 of 3 tries.
+with a short judge-style conversation, and got the same 502 on `oss-20b` in 2 of 3 tries (the
+third got a different 502, `router_v4_correlation_mismatch`).
+
+**Steps to reproduce** (a free Portal key in `.env`):
+1. The judge call alone, about a minute:
+   `uv run --env-file .env python repros/repro_10_portal_structured_502.py 3 oss-20b`. It sends the
+   judge's tool list three times and prints each answer; exit 0 when Portal returns the schema 502.
+2. The whole turn: `uv run --env-file .env starter explain --profile portal "ValueError: Session 'cli-run' belongs to target 'api-user', not 'cli-user'"`.
+   The agent reads #603 with a working tool call, then the run stops at the judge.
 
 **What Portal returned:**
 ```
@@ -329,16 +346,16 @@ HTTP 502 {"error":{"message":"Model tool arguments do not match the advertised s
 Gateway request ids `gw-c60a0378-1312-451e-a9cc-85f54a73fb4f` and
 `gw-0816153c-11da-4c27-85f1-5ba0ee9ea954`.
 
-**What OpenMinion did:** a 5xx is a provider error, so `call_structured` raises at once and
+**Actual, what OpenMinion did:** a 5xx is a provider error, so `call_structured` raises at once and
 `call_structured_with_retry` never reaches its ladder of simpler schemas, which runs only on an
 answer it can parse and reject. The judge failed closed and both agent runs returned only
 `[act] closure judgment unavailable; turn marked unverified and stopped.` (runs
 `056425c9de7a49beac3d5f6df6289683` and `f77698af03f74c7dbe7635b856f0e2ca`, 543 s and 722 s).
 The 502 text appears only in the session store's events, not in the run's result.
 
-**Counts, Dec 15:** `oss-20b`, 4 of 5 judge calls got this 502 (the fifth got 502
-`router_v4_correlation_mismatch`). `gemma4`, 2 of 3 returned a valid `ClosureJudgment` and one
-hit Portal's 504 router timeout.
+**Counts, Dec 15:** `oss-20b`, all 5 judge calls got HTTP 502: 4 with this message (2 in the
+agent runs, 2 in `repro_10`) and 1 with `router_v4_correlation_mismatch` (in `repro_10`).
+`gemma4`, 2 of 3 returned a valid `ClosureJudgment` and one hit Portal's 504 router timeout.
 
 **Expected:** a provider-side rejection of the model's structured arguments reaches the same
 path as a structured answer OpenMinion rejects itself, so the simpler-schema ladder can run; or,

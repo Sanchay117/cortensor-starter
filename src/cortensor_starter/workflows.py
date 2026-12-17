@@ -54,7 +54,7 @@ Approver = Callable[[str, dict[str, Any]], bool]
 CandidateHook = Callable[[list[IssueHit], str], None]
 ProgressHook = Callable[[float, str], None]
 
-# Whole-turn budget per profile. One tool turn makes 8 to 15 model calls on 0.1.26.
+# Whole-turn budget per profile. One tool turn makes 7 to 15 model calls on 0.1.26.
 TURN_TIMEOUT_SECONDS = {"offline": 60, "local": 900, "portal": 2400, "router": 2400}
 
 

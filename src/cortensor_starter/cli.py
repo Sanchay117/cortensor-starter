@@ -381,6 +381,7 @@ def cmd_trial(args: argparse.Namespace, paths: StarterPaths) -> int:
 
     _say(f"Sending one keyless request to {TRIAL_URL}")
     _say("The public router allows 1 trial request per 15 minutes, and it can take up to 5 minutes.")
+    _say("Ours on Dec 14 and Dec 17 2026 both timed out (HTTP 504 after about 300 s).")
     with make_client(timeout=15.0) as client:
         result = run_trial(client)
     outcome = "ok" if result.status == 200 and result.text else ("timeout" if result.status == 504 else "error")
@@ -409,7 +410,7 @@ def cmd_trial(args: argparse.Namespace, paths: StarterPaths) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="starter",
-        description="Cortensor Starter: an OpenMinion agent on local Gemma 4, Cortensor Portal or your router.",
+        description="Cortensor Starter: first-run checks and an example OpenMinion agent for a local model, Cortensor Portal or your router.",
     )
     parser.add_argument("--version", action="version", version=f"cortensor-starter {__version__} (openminion {OPENMINION_PIN})")
     sub = parser.add_subparsers(dest="command", required=True)

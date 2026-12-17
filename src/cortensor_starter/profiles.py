@@ -3,7 +3,7 @@
 Four OpenMinion agents, one per way of reaching a model:
 
 - offline: the built-in echo provider. No model, no network. For wiring checks and tests.
-- local:   Ollama on this machine. Keyless. Gemma 4 when pulled, else the best tool-calling model.
+- local:   Ollama on this machine. Keyless. llama3.1 (tested) when pulled, else Gemma 4, else the best tool-calling model.
 - portal:  Cortensor Portal (hosted, OpenAI-compatible). Needs CORTENSOR_API_KEY.
 - router:  your own Cortensor router node. Needs CORTENSOR_ROUTER_URL and CORTENSOR_SESSION_ID.
 
@@ -59,7 +59,7 @@ def describe_profiles(env: dict[str, str], local_model: str | None) -> dict[str,
             "ollama",
             local_model or "",
             ready=bool(local_model),
-            needs="" if local_model else "a pulled Ollama model that can call tools (for example `ollama pull gemma4:e2b`)",
+            needs="" if local_model else "a pulled Ollama model that can call tools (for example `ollama pull llama3.1:8b`, the tested one)",
         ),
         "portal": Profile(
             "portal",

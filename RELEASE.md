@@ -29,5 +29,5 @@ The Cortensor Hackathon #5 submission, built Dec 14 to 17 and pinned to `openmin
 - `starter trial`: one keyless request to the public Cortensor router trial route.
 - Ten repro scripts (`make repros` runs the nine offline ones, `make repro-portal` the Portal
   one) and issue drafts and comments for OpenMinion and Cortensor in `upstream/FINDINGS.md`.
-- 84 offline tests, a live test for the local profile (`make live`), and GitHub Actions CI on
+- 85 offline tests, a live test for the local profile (`make live`), and GitHub Actions CI on
   Python 3.11 and 3.12.

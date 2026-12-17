@@ -169,7 +169,8 @@ def check_local_model(ctx: DoctorContext) -> Check:
             "Local model",
             FAIL,
             "no pulled model that can call tools",
-            fix="`ollama pull gemma4:e2b` (Gemma 4, what Cortensor tests) or `ollama pull llama3.1:8b`.",
+            fix="`ollama pull llama3.1:8b`, the model this starter was tested on. Gemma 4 (`gemma4:e2b`), the "
+            "family Cortensor is testing, should work too but has not been run locally here.",
         )
     ctx.notes["local_model"] = model
     try:
@@ -181,7 +182,7 @@ def check_local_model(ctx: DoctorContext) -> Check:
             "Local model",
             WARN,
             f"`{model}` does not declare tool calling (capabilities: {', '.join(caps)})",
-            fix="Pull a tool-calling model such as `gemma4:e2b`, `qwen3` or `llama3.1:8b`.",
+            fix="Pull a tool-calling model: `llama3.1:8b` (tested here), or `gemma4:e2b` or `qwen3`.",
         )
     detail = f"`{model}`" + (f" (capabilities: {', '.join(caps)})" if caps else "")
     if ollama.family(model) != "gemma4":
@@ -189,7 +190,8 @@ def check_local_model(ctx: DoctorContext) -> Check:
             "Local model",
             OK,
             detail,
-            fix="Optional: `ollama pull gemma4:e2b` to test Gemma 4 locally, the model family Cortensor is testing.",
+            fix="Optional: try Gemma 4, the family Cortensor is testing: `ollama pull gemma4:e2b`, then "
+            "`starter init --force --model gemma4:e2b`. Not yet run locally by this starter.",
         )
     return Check("Local model", OK, detail)
 
@@ -338,8 +340,9 @@ def check_router(ctx: DoctorContext) -> Check:
         "Router profile",
         INFO,
         f"not configured; {trial}",
-        fix="`starter trial` sends one keyless request there. OpenMinion's provider cannot reach that "
-        "route itself: it rewrites /api/v1/ to /api/v2/.",
+        fix="`starter trial` sends one keyless request there, but expect to wait: ours on Dec 14 and Dec 17 "
+        "2026 timed out (HTTP 504 after about 300 s). OpenMinion's provider cannot reach that route "
+        "itself: it rewrites /api/v1/ to /api/v2/.",
     )
 
 

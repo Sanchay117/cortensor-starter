@@ -10,7 +10,8 @@
 - `starter explain` is the example agent: tracker search in code, a check turn that reads the best match, evidence checks in code (issue numbers, a quoted phrase of the error, a workaround the issue shows failing), and an approval-gated draft turn when nothing is confirmed. Run end to end on local `llama3.1:8b` through Ollama on a known and an unfiled error.
 - `starter receipts` keeps one receipt per agent turn: model calls by purpose, tokens, time, run and request ids, approvals.
 - `starter trial` sends one keyless request to the public router's trial route.
-- 84 offline tests (no model, no network), a live test for the local profile, and CI on Python 3.11 and 3.12.
+- 85 offline tests (no model, no network), a live test for the local profile, and CI on Python 3.11 and 3.12.
+- The run shown in the video, kept as evidence: transcript, receipt and model calls in `runs/2026-12-16-take3/`; every measurement in `BUILD_LOG.md`.
 - Ten repro scripts (`make repros` runs the nine offline ones; `make repro-portal` needs a key) and eleven upstream findings: five new (four for openminion/openminion, one for both Cortensor and OpenMinion), six adding evidence to known issues (`upstream/FINDINGS.md`).
 
 ## 🔧 Next Steps

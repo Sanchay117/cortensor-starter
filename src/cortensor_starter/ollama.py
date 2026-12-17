@@ -7,7 +7,9 @@ import os
 import httpx
 
 # Families that call tools reliably enough for the example agent, best first.
-PREFERRED_FAMILIES = ("gemma4", "qwen3", "qwen2.5", "llama3.1", "llama3.2", "mistral")
+# llama3.1 first: the only family this starter has run end to end (Dec 14 to 17 2026).
+# Gemma 4 next: the family Cortensor is testing (passed the closure judge on Portal, not run locally).
+PREFERRED_FAMILIES = ("llama3.1", "gemma4", "qwen3", "qwen2.5", "llama3.2", "mistral")
 
 # OpenMinion 0.1.26 never sets num_ctx on Ollama requests, so each call gets the server's
 # default window: 4,096 tokens unless the server sets OLLAMA_CONTEXT_LENGTH. Its act calls

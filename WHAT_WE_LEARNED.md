@@ -3,7 +3,7 @@
 Building a starter for Cortensor builders on OpenMinion 0.1.26, Dec 14 2026.
 
 1. **Count model calls, not turns.** One tool-using turn made 8 model calls on a local model
-   (act 3, entry 2, freshness 1, judge 1, reflect 1), up to 12 when it read twice, and sent
+   (act 3, entry 2, freshness 1, judge 1, reflect 1), 12 to 15 when it read two issues, and sent
    16,000 to 34,000 input tokens. The lean switches we tried (memory off, self-improvement off,
    plan policy off) only cut it to 7.
    On a route that completes 45% of requests, as Portal did on Dec 14, that turns one flaky
@@ -19,7 +19,7 @@ Building a starter for Cortensor builders on OpenMinion 0.1.26, Dec 14 2026.
 
 3. **Check what the model actually sees.** Two cuts on 0.1.26 happen without an error.
    OpenMinion never sets Ollama's `num_ctx`, so the server's 4,096-token default applies, and
-   the act calls measured 4,366 to 4,489 tokens through a logging proxy: Ollama evaluated
+   the act calls measured 4,366 to 4,468 tokens through a logging proxy: Ollama evaluated
    about 680 tokens fewer, the size of the user's message plus the task block (#725). And each
    string in a tool result reaches the model cut at 1,200 characters (#790). The second is why
    `llama3.1:8b` twice offered `--reset-session` for #603: the issue's results table, where that
@@ -98,10 +98,10 @@ Building a starter for Cortensor builders on OpenMinion 0.1.26, Dec 14 2026.
 
 13. **On Portal, pick the model by OpenMinion's structured calls, not by chat.** Every
     OpenMinion turn ends with a closure judge that answers through a forced `submit_output`
-    tool. On Dec 15 Portal rejected `oss-20b`'s arguments for it with HTTP 502 in 4 of 5
-    calls, and because a 5xx is a provider error, OpenMinion skipped its own retry ladder and
+    tool. On Dec 15 Portal answered all 5 of `oss-20b`'s calls to it with HTTP 502 (4 said
+    the arguments did not match the schema), and because a 5xx is a provider error, OpenMinion skipped its own retry ladder and
     voided the turn, though the agent had read the right issue. `gemma4` passed the same call
-    (2 of 2 that finished). A one-line chat test would have shown neither. What we added:
+    in 2 of 3 tries (the third timed out). A one-line chat test would have shown neither. What we added:
     `--model` to switch Portal models per run, `repro_10` to test a model's judge calls in
     about a minute, and a stopped turn now prints the cause OpenMinion stores but does not
     return. (Portal keys are free and self-serve at portal.cortensor.network.)
